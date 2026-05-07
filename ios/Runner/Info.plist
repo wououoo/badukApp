@@ -99,6 +99,11 @@
 		<key>ITSAppUsesNonExemptEncryption</key>
 		<false/>
 		<!-- 생체 인증 (Face ID) -->
+		<!-- 위치 권한 (내 주변 대회 검색) -->
+		<key>NSLocationWhenInUseUsageDescription</key>
+		<string>내 주변 바둑 대회를 검색하기 위해 위치 정보를 사용합니다.</string>
+		<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+		<string>내 주변 바둑 대회를 검색하기 위해 위치 정보를 사용합니다.</string>
 		<key>NSFaceIDUsageDescription</key>
 		<string>앱 보안을 위해 Face ID를 사용합니다.</string>
 		<key>UIStatusBarHidden</key>

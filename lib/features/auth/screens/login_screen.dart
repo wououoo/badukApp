@@ -345,6 +345,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         identityToken: result['identityToken']!,
         appleUserId: result['userIdentifier']!,
         authorizationCode: result['authorizationCode'],
+        fullName: result['fullName'],
+        email: result['email'],
       );
     } catch (e) {
       debugPrint('[Login] 애플 로그인 실패: $e');

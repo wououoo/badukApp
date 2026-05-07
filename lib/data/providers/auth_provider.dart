@@ -43,6 +43,9 @@ class AuthState {
   final String? verifiedBirthDate;
   final String? verifiedGender;
 
+  // 소셜 로그인 Provider (KAKAO, APPLE, NAVER 등)
+  final String? loginProvider;
+
   const AuthState({
     this.status = AuthStatus.initial,
     this.user,
@@ -56,6 +59,7 @@ class AuthState {
     this.verifiedPhone,
     this.verifiedBirthDate,
     this.verifiedGender,
+    this.loginProvider,
   });
 
   AuthState copyWith({
@@ -71,6 +75,7 @@ class AuthState {
     String? verifiedPhone,
     String? verifiedBirthDate,
     String? verifiedGender,
+    String? loginProvider,
   }) {
     return AuthState(
       status: status ?? this.status,
@@ -85,6 +90,7 @@ class AuthState {
       verifiedPhone: verifiedPhone ?? this.verifiedPhone,
       verifiedBirthDate: verifiedBirthDate ?? this.verifiedBirthDate,
       verifiedGender: verifiedGender ?? this.verifiedGender,
+      loginProvider: loginProvider ?? this.loginProvider,
     );
   }
 
@@ -94,6 +100,7 @@ class AuthState {
   bool get needsIdentityVerification => status == AuthStatus.socialLoggedIn;
   bool get needsPrivacyConsent => status == AuthStatus.needsPrivacyConsent;
   bool get needsProfileSetup => status == AuthStatus.identityVerified;
+  bool get isAppleUser => loginProvider == 'APPLE';
 }
 
 class AuthNotifier extends StateNotifier<AuthState> {
@@ -402,6 +409,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String identityToken,
     required String appleUserId,
     String? authorizationCode,
+    String? fullName,
+    String? email,
   }) async {
     state = state.copyWith(status: AuthStatus.loading);
 
@@ -410,10 +419,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
         identityToken: identityToken,
         appleUserId: appleUserId,
         authorizationCode: authorizationCode,
+        fullName: fullName,
+        email: email,
       );
 
       if (response.success) {
-        return _handleSocialLoginSuccess(response);
+        final result = _handleSocialLoginSuccess(response, provider: 'APPLE');
+        if (fullName != null && fullName.isNotEmpty) {
+          state = state.copyWith(verifiedName: fullName);
+        }
+        return result;
       } else {
         state = AuthState(
           status: AuthStatus.error,
@@ -456,12 +471,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   /// 소셜 로그인 성공 처리
-  bool _handleSocialLoginSuccess(SocialLoginResponse response) {
+  bool _handleSocialLoginSuccess(SocialLoginResponse response, {String? provider}) {
     if (response.profileCompleted) {
       // 프로필까지 완료된 경우 → 완전 인증
       state = AuthState(
         status: AuthStatus.authenticated,
         user: response.user,
+        loginProvider: provider,
         identityVerified: true,
         profileCompleted: true,
       );
@@ -472,6 +488,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       state = AuthState(
         status: AuthStatus.identityVerified,
         user: response.user,
+        loginProvider: provider,
         identityVerified: true,
         profileCompleted: false,
       );
@@ -480,6 +497,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       state = AuthState(
         status: AuthStatus.socialLoggedIn,
         user: response.user,
+        loginProvider: provider,
         identityVerified: false,
         profileCompleted: false,
       );
@@ -679,6 +697,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         state = AuthState(
           status: AuthStatus.identityVerified,
           user: response.user,
+        loginProvider: provider,
           identityVerified: true,
           profileCompleted: false,
         );

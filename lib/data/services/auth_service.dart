@@ -65,6 +65,8 @@ class AuthService {
     required String identityToken,
     required String appleUserId,
     String? authorizationCode,
+    String? fullName,
+    String? email,
   }) async {
     final response = await _apiClient.post(
       ApiConstants.appleLogin,
@@ -73,6 +75,10 @@ class AuthService {
         'appleUserId': appleUserId,
         if (authorizationCode != null && authorizationCode.isNotEmpty)
           'authorizationCode': authorizationCode,
+        if (fullName != null && fullName.isNotEmpty)
+          'name': fullName,
+        if (email != null && email.isNotEmpty)
+          'email': email,
       },
     );
 
