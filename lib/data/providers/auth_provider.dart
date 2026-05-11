@@ -697,7 +697,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
         state = AuthState(
           status: AuthStatus.identityVerified,
           user: response.user,
-        loginProvider: provider,
           identityVerified: true,
           profileCompleted: false,
         );
