@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -25,6 +25,10 @@ import '../features/profile/screens/profile_edit_screen.dart';
 import '../features/profile/screens/my_registrations_screen.dart';
 import '../features/profile/screens/my_registrations_screen_v2.dart';
 import '../features/settings/screens/settings_screen.dart';
+import '../features/recorder/recorder_home_screen.dart';
+import '../features/recorder/recorder_capture_screen.dart';
+import '../features/recorder/recorder_tour.dart';
+import '../features/recorder/device_mode.dart';
 import '../features/settings/screens/settings_screen_v2.dart';
 import '../features/settings/screens/change_phone_screen.dart';
 import '../features/settings/screens/terms_screen.dart';
@@ -135,7 +139,7 @@ final routerProvider = Provider<GoRouter>((ref) {
     navigatorKey: rootNavigatorKey,
     initialLocation: '/login',
     debugLogDiagnostics: true,
-    refreshListenable: authNotifier,
+    refreshListenable: Listenable.merge([authNotifier, DeviceMode.instance]),
 
     // 인증 상태에 따른 리다이렉트
     redirect: (context, state) {
@@ -177,6 +181,12 @@ final routerProvider = Provider<GoRouter>((ref) {
         }
         return redirectPath;
       }
+
+      // 대회 모드(관리형 운영 장비): 켜져 있으면 앱 전체가 /device(촬영 화면만 예외). 로그인 없이도 된다
+      if (DeviceMode.instance.on) {
+        return (currentPath == '/device' || currentPath == '/recorder/capture') ? null : '/device';
+      }
+      if (currentPath == '/device') return null;
 
       // 로그인 안된 상태
       if (!isLoggedIn) {
@@ -293,7 +303,15 @@ final routerProvider = Provider<GoRouter>((ref) {
           //   ),
           // ),
 
-          // 클럽 탭
+          // 대국 기록 탭(12-12, 클럽 자리)
+          GoRoute(
+            path: '/rec-tab',
+            pageBuilder: (context, state) => const NoTransitionPage(
+              child: RecorderHomeScreen(isTab: true),
+            ),
+          ),
+
+          // 클럽(하단 탭에서 빠짐, 홈 아이콘 줄에서 들어감)
           GoRoute(
             path: '/clubs-tab',
             pageBuilder: (context, state) => const NoTransitionPage(
@@ -482,6 +500,26 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/change-phone',
         builder: (context, state) => const ChangePhoneScreen(),
+      ),
+
+      // 대국 기록(기록기) — 권한은 기록기 서버가 확인한다
+      GoRoute(
+        path: '/recorder',
+        builder: (context, state) => const RecorderHomeScreen(),
+      ),
+      GoRoute(
+        path: '/device',
+        builder: (context, state) => const TourDeviceScreen(),
+      ),
+      GoRoute(
+        path: '/recorder/capture',
+        builder: (context, state) {
+          final names = state.extra is Map ? state.extra as Map : const {};
+          return RecorderCaptureScreen(
+              black: names['black'] as String?,
+              white: names['white'] as String?,
+              tour: names['tour_id'] != null ? names : null);
+        },
       ),
 
       // 설정 (전체 화면)

@@ -1,12 +1,16 @@
-class ApiConstants {
+﻿class ApiConstants {
   ApiConstants._();
+
+  // ========== 기록기 서버(바둑패스 서버와 별개) ==========
+  // 로컬 시험: 'http://localhost:8810/api'  (Android 에뮬레이터는 'http://10.0.2.2:8810/api')
+  static const String recorderBaseUrl = 'https://swissbaduk.org/recorder-api';
 
   // ========== 서버 URL 설정 ==========
   // 사용할 서버의 주석을 해제하세요
 
   // 로컬 개발 서버 (iOS 시뮬레이터, 웹)
-  // static const String baseUrl = 'http://localhost:8080/api';
-  // static const String webUrl = 'http://localhost:3000';  // 개발용 React 프론트엔드
+  // // static const String baseUrl = 'http://localhost:8080/api';
+  // // static const String webUrl = 'http://localhost:3000';  // 개발용 React 프론트엔드
 
   // 로컬 개발 서버 (Android 에뮬레이터용 - 10.0.2.2는 호스트 PC의 localhost)
   // static const String baseUrl = 'http://10.0.2.2:8080/api';
@@ -152,4 +156,4 @@ class ApiConstants {
   // MCM 운영: /operation/contests/{hp}/sections/{gr}/mcmahon[/start|/next-round|/matches/{id}/result|/finalize]
   static const String hostOperationContests = '/mobile/host/operation/contests';
 }
-// [마지막 릴리즈] 1.1.2+69 (2026-10-26 11:26)
+// [마지막 릴리즈] 1.1.2+88 (2026-12-13 23:07)

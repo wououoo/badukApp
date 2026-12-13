@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/widgets/confirm_sheet.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -9,6 +10,8 @@ import '../../../data/api/api_client.dart';
 import '../../../data/providers/auth_provider.dart';
 import '../../../data/providers/theme_provider.dart';
 import '../../../data/services/biometric_service.dart';
+import '../../recorder/rec_models.dart';
+import '../../recorder/recorder_api.dart';
 
 /// 설정 화면
 class SettingsScreenV2 extends ConsumerStatefulWidget {
@@ -38,6 +41,7 @@ class _SettingsScreenV2State extends ConsumerState<SettingsScreenV2> {
   void initState() {
     super.initState();
     _loadAppVersion();
+    RecModels.instance.current(); // 받아 둔 기록기 AI 모델 버전 표시용
     _loadPushSetting();
     _loadBiometricSetting();
   }
@@ -431,6 +435,49 @@ class _SettingsScreenV2State extends ConsumerState<SettingsScreenV2> {
             ]),
           ],
 
+          // 기록기 AI 모델(12-13): 기록기 권한이 있는 사람에게만
+          ValueListenableBuilder<bool>(
+            valueListenable: RecorderApi.instance.allowed,
+            builder: (_, on, __) => !on
+                ? const SizedBox.shrink()
+                : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const SizedBox(height: 24),
+                    _buildSectionHeader('기록기 AI 모델'),
+                    _group([
+                      ValueListenableBuilder<double?>(
+                        valueListenable: RecModels.instance.progress,
+                        builder: (_, p, __) => ValueListenableBuilder<String?>(
+                          valueListenable: RecModels.instance.version,
+                          builder: (_, v, __) => _buildSettingsTile(
+                            icon: Icons.memory,
+                            title: p != null ? 'AI 모델 받는 중 ${(p * 100).round()}%' : 'AI 모델 다시 받기',
+                            subtitle: v == null ? '받은 모델 없음(앱 기본 모델 사용)' : '지금 모델: $v',
+                            onTap: p != null ? null : _redownloadModel,
+                          ),
+                        ),
+                      ),
+                      _buildSettingsTile(
+                        icon: Icons.delete_outline,
+                        title: 'AI 모델 지우기',
+                        subtitle: '다음 기록 시작 때 다시 받아요',
+                        onTap: _clearModel,
+                      ),
+                    ]),
+                  ]),
+          ),
+
+          const SizedBox(height: 24),
+
+          _buildSectionHeader('대회'),
+          _group([
+            _buildSettingsTile(
+              icon: Icons.emoji_events_outlined,
+              title: '대회 모드로 바꾸기',
+              subtitle: '이 폰을 관리형 대회의 판 촬영 장비로 씁니다(끝낼 때 운영자 PIN)',
+              onTap: () => context.go('/device'),
+            ),
+          ]),
+
           const SizedBox(height: 24),
 
           _buildSectionHeader('지원'),
@@ -565,6 +612,21 @@ class _SettingsScreenV2State extends ConsumerState<SettingsScreenV2> {
         ),
       ),
     );
+  }
+
+  Future<void> _redownloadModel() async {
+    final ok = await RecModels.instance.update(force: true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok ? 'AI 모델을 받았어요 (${RecModels.instance.version.value})' : 'AI 모델을 받지 못했어요. 인터넷을 확인해 주세요.')));
+  }
+
+  Future<void> _clearModel() async {
+    final ok = await showConfirm(context, title: 'AI 모델을 지울까요?', message: '받아 둔 기록기 AI 모델을 지웁니다. 다음 기록을 시작할 때 다시 받아요.', cancelText: '취소', okText: '지우기', danger: true);
+    if (ok != true) return;
+    await RecModels.instance.clear();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('AI 모델을 지웠어요.')));
   }
 
   Widget _buildSettingsTile({

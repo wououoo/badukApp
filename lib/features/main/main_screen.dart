@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../../core/widgets/confirm_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -188,25 +189,25 @@ class _MainScreenState extends ConsumerState<MainScreen> with WidgetsBindingObse
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
+    // PopScope 는 go_router 탭 화면에서 안드로이드 뒤로를 못 막았다(한 번에 꺼짐, 12-12).
+    // BackButtonListener 는 라우터보다 먼저 뒤로를 받는다: 더 돌아갈 화면이 없을 때만 끌지 묻는다.
+    return BackButtonListener(
+      onBackButtonPressed: () async {
+        if (GoRouter.of(context).canPop()) return false; // 평소처럼 앞 화면으로
+        if (!context.mounted) return true;
+        final loc = GoRouterState.of(context).uri.path;
+        if (!loc.startsWith('/home')) {
+          context.go('/home'); // 다른 탭에서는 먼저 홈으로
+          return true;
+        }
         final now = DateTime.now();
-        if (_lastBackPressed != null &&
-            now.difference(_lastBackPressed!) < const Duration(seconds: 2)) {
-          SystemNavigator.pop();
-          return;
+        if (_lastBackPressed != null && now.difference(_lastBackPressed!) < const Duration(milliseconds: 600)) {
+          return true;
         }
         _lastBackPressed = now;
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('뒤로 버튼을 한번 더 누르면 종료됩니다'),
-              duration: Duration(seconds: 2),
-            ),
-          );
+        final quit = await showConfirm(context, title: '앱을 끌까요?', cancelText: '아니요', okText: '끄기');
+        if (quit) SystemNavigator.pop();
+        return true;
       },
       child: Scaffold(
         body: Column(
@@ -253,10 +254,11 @@ class _MainScreenState extends ConsumerState<MainScreen> with WidgetsBindingObse
                   _buildNavItem(
                     context,
                     index: 3,
-                    icon: Icons.groups_outlined,
-                    activeIcon: Icons.groups,
-                    label: '클럽',
-                    path: '/clubs-tab',
+                    // 12-12: 클럽 자리를 대국 기록으로(메인 기능). 클럽은 홈 아이콘 줄로 옮김
+                    icon: Icons.videocam_outlined,
+                    activeIcon: Icons.videocam,
+                    label: '대국기록',
+                    path: '/rec-tab',
                   ),
                   _buildNavItem(
                     context,
@@ -420,7 +422,7 @@ class _MainScreenState extends ConsumerState<MainScreen> with WidgetsBindingObse
     if (location.startsWith('/home')) return 0;
     if (location.startsWith('/contests')) return 1;
     if (location.startsWith('/chat')) return 2;
-    if (location.startsWith('/clubs-tab')) return 3;
+    if (location.startsWith('/rec-tab')) return 3;
     if (location.startsWith('/profile')) return 4;
     return 0;
   }

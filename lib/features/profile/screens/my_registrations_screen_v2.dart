@@ -104,6 +104,9 @@ class _MyRegistrationsScreenV2State extends ConsumerState<MyRegistrationsScreenV
       final cancelled = status == 'CANCELLED' || status == 'REFUNDED';
 
       if (!cancelled && payment == 'WAITING_FOR_DEPOSIT') {
+        // 입금 기한이 지난 입금대기 건은 이미 무효라 보여 주지 않는다(12-12 사용자 요청)
+        final due = _dueOf(reg);
+        if (due != null && due.isBefore(today)) continue;
         todo.add(reg);
         continue;
       }

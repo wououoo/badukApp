@@ -1,0 +1,135 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    id "dev.flutter.flutter-gradle-plugin"
+    id "com.google.gms.google-services"
+    id "com.chaquo.python"
+}
+
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('key.properties')
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withReader('UTF-8') { reader ->
+        keystoreProperties.load(reader)
+    }
+}
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file('local.properties')
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader('UTF-8') { reader ->
+        localProperties.load(reader)
+    }
+}
+
+def flutterVersionCode = localProperties.getProperty('flutter.versionCode')
+if (flutterVersionCode == null) {
+    flutterVersionCode = '1'
+}
+
+def flutterVersionName = localProperties.getProperty('flutter.versionName')
+if (flutterVersionName == null) {
+    flutterVersionName = '1.0'
+}
+
+android {
+    namespace "com.swissbaduk.baduk_app"
+    compileSdk 36
+    ndkVersion "27.0.12077973"
+
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    sourceSets {
+        main.java.srcDirs += 'src/main/kotlin'
+    }
+
+    defaultConfig {
+        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        applicationId "com.swissbaduk.baduk_app"
+        // You can update the following values to match your application needs.
+        // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.
+        minSdkVersion 24   // Chaquopy(기록기 엔진) 최소 24
+        targetSdkVersion 36
+        versionCode flutterVersionCode.toInteger()
+        versionName flutterVersionName
+
+        // 16KB 페이지 크기 지원 (Google Play 요구사항)
+        ndk {
+            // 기록기 엔진의 OpenCV(파이썬 3.10)는 arm64 만 있다(12-12). 32비트·x86 폰은 빠진다 — 스토어 배포 전 결정 필요
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+
+    signingConfigs {
+        release {
+            keyAlias keystoreProperties['keyAlias']
+            keyPassword keystoreProperties['keyPassword']
+            storeFile file(keystoreProperties['storeFile'])
+            storePassword keystoreProperties['storePassword']
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+        }
+    }
+}
+
+flutter {
+    source '../..'
+}
+
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
+    // 기록기 모델(판 찾기·돌 읽기) 실행
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0'
+}
+
+// 기록기 엔진: D:\git\record-lab\recorder 를 src/main/python/recorder 로 복사해 싣는다(tool/sync_recorder.ps1)
+chaquopy {
+    defaultConfig {
+        version "3.10"
+        pip {
+            install "numpy"
+            install "opencv-python"
+        }
+    }
+}
+
+// ===== 개발용: 모든 디버그 관련 태스크에서 adb reverse 자동 설정 =====
+// flutter run, hot restart 등 모든 디버그 빌드 시 실행됨
+// 배포 시 이 블록을 주석 처리하세요
+def adbReverseDone = false
+afterEvaluate {
+    tasks.matching { it.name.contains('Debug') || it.name.contains('debug') }.configureEach {
+        doFirst {
+            if (!adbReverseDone) {
+                try {
+                    exec {
+                        commandLine 'adb', 'reverse', 'tcp:8080', 'tcp:8080'
+                    }
+                    println '[DEV] adb reverse tcp:8080 설정 완료'
+                    adbReverseDone = true
+                } catch (Exception e) {
+                    println '[DEV] adb reverse 실패 (기기 미연결): ' + e.message
+                }
+            }
+        }
+    }
+}
+// ========================================================

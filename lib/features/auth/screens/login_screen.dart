@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:kakao_flutter_sdk/kakao_flutter_sdk.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../data/providers/auth_provider.dart';
@@ -126,6 +127,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         '로그인 시 이용약관 및 개인정보처리방침에\n동의하는 것으로 간주합니다.',
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 12, color: AppColors.textTertiary, height: 1.5),
+                      ),
+                      const SizedBox(height: 8),
+                      // 대회 모드(관리형 운영 장비): 로그인 없이 대회 번호 + 판 번호로. 작은 글씨
+                      GestureDetector(
+                        onTap: () => context.go('/device'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text('대회 모드',
+                              style: TextStyle(fontSize: 12, color: AppColors.textTertiary, decoration: TextDecoration.underline)),
+                        ),
                       ),
 
                       const Spacer(),

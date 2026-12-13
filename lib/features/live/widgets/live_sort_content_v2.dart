@@ -69,7 +69,7 @@ class _LiveSortContentV2State extends ConsumerState<LiveSortContentV2>
   bool _isLoading = true;
 
   // 맥마흔 정렬 방식 (score: 점수순, wins: 승수순)
-  String _mcmSortBy = 'score';
+  String _mcmSortBy = 'wins'; // 웹 관리자·QR·라이브와 동일하게 승수순 기본
 
   // 단체전 대진표 확장 상태 (id 기반)
   final Set<int> _expandedPairings = {};

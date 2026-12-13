@@ -9,8 +9,11 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
 
+    <!-- 기록기 촬영 중 방해금지 켜기(12-13) -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <application
-        android:label="Baduk Pass!"
+        android:label="바둑패스"
+        android:enableOnBackInvokedCallback="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:extractNativeLibs="false"
@@ -81,6 +84,8 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- KataGo GPU(OpenCL): 폰 제조사 libOpenCL.so 를 앱이 쓸 수 있게(없어도 설치·실행됨, 그땐 CPU) -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
     </application>
 
     <!-- Required to query activities that can process text -->

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/constants/api_constants.dart';
@@ -18,6 +18,7 @@ import '../../contest/widgets/contest_status_badge.dart';
 import '../../../core/widgets/shimmer_loading.dart';
 import '../../../data/providers/notification_provider.dart';
 import '../../profile/screens/my_registrations_screen.dart' show myRegistrationsProvider;
+import '../../recorder/recorder_api.dart';
 
 /// 홈 화면 V2 — 개편 작업본.
 ///
@@ -76,13 +77,16 @@ class HomeScreenV2 extends ConsumerWidget {
               const SliverToBoxAdapter(child: SizedBox(height: 16)),
               // 아이콘 그리드 메뉴 (10개 빠른액션)
               SliverToBoxAdapter(
-                child: IconGridMenu(
-                  items: _buildIconMenuItems(context, ref),
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: RecorderApi.instance.allowed,
+                  builder: (context, recorderOk, _) => IconGridMenu(
+                  items: _buildIconMenuItems(context, ref, recorder: recorderOk),
                   onItemTap: (routePath) {
                     if (routePath != null) {
                       context.push(routePath);
                     }
                   },
+                ),
                 ),
               ),
               const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -320,7 +324,8 @@ class HomeScreenV2 extends ConsumerWidget {
   /// 같은 곳으로 가는 길이 셋씩 있으면 무엇을 눌러야 할지 고르는 일만 늘어난다.
   /// QR체크인은 대회장 포스터를 찍는 용도라, 이미 로그인해 자기 대회를 아는 앱 사용자에겐 쓸 일이 드물다
   /// (필요하면 대회 상세에서 그대로 들어갈 수 있다).
-  List<IconMenuItem> _buildIconMenuItems(BuildContext context, WidgetRef ref) {
+  List<IconMenuItem> _buildIconMenuItems(BuildContext context, WidgetRef ref, {bool recorder = false}) {
+    RecorderApi.instance.refreshAllowed(); // 기록기 권한은 5분에 한 번만 묻는다
     return [
       const IconMenuItem(
         icon: Icons.how_to_reg,
@@ -345,6 +350,20 @@ class HomeScreenV2 extends ConsumerWidget {
         label: '즐겨찾기',
         color: const Color(0xFFF59E0B),
         onTap: () => _showFavoritesSheet(context, ref),
+      ),
+      // 대국기록: 누르면 바로 촬영(이름은 끝난 뒤 기보 화면에서 고친다, 12-12)
+      IconMenuItem(
+        icon: Icons.videocam,
+        label: '대국기록',
+        color: const Color(0xFF2563EB),
+        onTap: () => context.push('/recorder/capture'),
+      ),
+      // 클럽: 하단 탭 자리를 대국 기록에 내주고 여기로 옮겼다(12-12)
+      IconMenuItem(
+        icon: Icons.groups_outlined,
+        label: '클럽',
+        color: const Color(0xFF059669),
+        onTap: () => context.go('/clubs-tab'),
       ),
     ];
   }

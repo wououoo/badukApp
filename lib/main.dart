@@ -1,4 +1,10 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'features/recorder/rec_models.dart';
+import 'features/analysis/katago/katago_bench.dart';
+import 'features/recorder/rec_app_config.dart';
+import 'features/recorder/recorder_dnd.dart';
+import 'features/recorder/recorder_live.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kakao_flutter_sdk/kakao_flutter_sdk.dart';
@@ -16,6 +22,7 @@ import 'core/error/error_handler.dart';
 import 'data/providers/auth_provider.dart';
 import 'data/providers/theme_provider.dart';
 import 'routing/app_router.dart';
+import 'features/recorder/device_mode.dart';
 
 // 조건부 import (웹에서는 stub 사용)
 import 'data/services/notification_service_stub.dart'
@@ -139,7 +146,21 @@ void main() async {
     debugPrint('[Kakao] KeyHash 조회 실패: $e');
   }
 
+  // 대회 모드(관리형 운영 장비)는 앱을 껐다 켜도 유지된다: 라우터가 처음부터 /device 로 보내게 먼저 읽는다
+  await DeviceMode.instance.load();
   runApp(const ProviderScope(child: BadukApp()));
+
+  // 기록기 엔진 자가 시험(12-12 시험판): 켠 뒤 잠깐 기다렸다가 한 번. 결과는 서버 로그(ev=selftest)
+  if (!kIsWeb) {
+    // 기록기 AI 모델(12-13): 서버에 새 버전이 있으면 뒤에서 받는다(다 받고 sha256 이 맞을 때만 교체). 그 뒤 자가 시험
+    Future.delayed(const Duration(seconds: 8), () => RecModels.instance.autoUpdate().whenComplete(RecorderLive.instance.selfTest));
+    // KataGo 폰 속도 측정(12-13, 1단계): 켜고 30초 뒤 뒤에서, 앱 버전마다 한 번. 결과는 서버 로그(ev=katago_bench)
+    KataGoBench.instance.scheduleOnce();
+    // 서버 앱 설정(요금제 기능·분석 파라미터·문구, 12-13): 켤 때·포그라운드 복귀 때 다시 받는다
+    RecAppConfig.instance.start();
+    // 지난번 촬영 중 앱이 죽었으면 방해금지를 원래대로(12-13)
+    unawaited(RecDnd.restoreIfLeft());
+  }
 }
 
 class BadukApp extends ConsumerStatefulWidget {
@@ -193,9 +214,15 @@ class _BadukAppState extends ConsumerState<BadukApp> {
         // 시스템 글자 크기 확대 시 UI 깨짐 방지 (항상 1.0 고정)
         final mediaQuery = MediaQuery.of(context);
         const clampedTextScaler = TextScaler.linear(1.0);
+        // 안드로이드 15부터 앱이 시스템 버튼 줄(뒤로·홈) 밑까지 그려져서, 화면 아래 버튼이 그 줄의
+        // 검은 그림자에 가려 누르기 어려웠다(12-12). 앱 맨 바깥에서 그 줄 높이만큼 비워 모든 화면을 한 번에 올린다.
+        // SafeArea 가 아래 여백을 써 버리므로 안쪽 화면들의 SafeArea·하단 탭이 두 번 띄우지는 않는다.
         return MediaQuery(
           data: mediaQuery.copyWith(textScaler: clampedTextScaler),
-          child: child!,
+          child: ColoredBox(
+            color: Colors.white,
+            child: SafeArea(top: false, left: false, right: false, child: child!),
+          ),
         );
       },
     );
