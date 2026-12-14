@@ -5,6 +5,9 @@ import 'features/analysis/katago/katago_bench.dart';
 import 'features/recorder/rec_app_config.dart';
 import 'features/recorder/recorder_dnd.dart';
 import 'features/recorder/recorder_live.dart';
+import 'features/recorder/recorder_log.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'core/oss_licenses.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kakao_flutter_sdk/kakao_flutter_sdk.dart';
@@ -148,6 +151,21 @@ void main() async {
 
   // 대회 모드(관리형 운영 장비)는 앱을 껐다 켜도 유지된다: 라우터가 처음부터 /device 로 보내게 먼저 읽는다
   await DeviceMode.instance.load();
+  // 날짜 한국어 자료를 먼저 읽는다: 없으면 DateFormat(…, 'ko')가 터져 대국 기록 목록이 회색 화면이 된다(12-14)
+  await initializeDateFormatting('ko');
+  registerNativeLicenses(); // KataGo 등 네이티브 라이브러리 라이선스(설정 → 오픈소스 라이선스)
+  // 화면 오류(회색 화면)·잡히지 않은 오류를 기록기 로그로 서버에 보낸다(배포판에서도 원인을 보려고)
+  final prevOnError = FlutterError.onError;
+  FlutterError.onError = (d) {
+    RecLog.instance.error('flutter', d.exception, d.stack);
+    unawaited(RecLog.instance.flush());
+    prevOnError?.call(d);
+  };
+  PlatformDispatcher.instance.onError = (e, st) {
+    RecLog.instance.error('uncaught', e, st);
+    unawaited(RecLog.instance.flush());
+    return false;
+  };
   runApp(const ProviderScope(child: BadukApp()));
 
   // 기록기 엔진 자가 시험(12-12 시험판): 켠 뒤 잠깐 기다렸다가 한 번. 결과는 서버 로그(ev=selftest)

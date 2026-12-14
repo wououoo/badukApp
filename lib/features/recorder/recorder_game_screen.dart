@@ -9,9 +9,11 @@ import '../analysis/katago/game_analysis.dart' show PhoneAnalyzer;
 import '../analysis/katago/game_analysis_screen.dart';
 import 'rec_app_config.dart';
 import 'recorder_api.dart';
+import 'recorder_log.dart';
 import 'recorder_busy.dart';
 import 'recorder_tour.dart';
 import 'recorder_ui.dart';
+import 'score/score_screen.dart';
 
 /// 기록한 대국을 바둑판으로 다시 보기 — 바둑랩 한 판 보기(areas/game/OnePage) 구성을 따른다.
 /// 세로 한 줄 고정: 선수 줄 / 판 / 상태 줄 / 수순 띠 / 수순 넘기기. 판은 무엇으로도 덮지 않는다.
@@ -41,6 +43,11 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
   String _mode = 'move'; // move 자리 옮기기 / insert 끼워넣기
   // 되돌리기: 판 누름·빼기 한 번 = 편집 한 번. 편집 전 수순과 보던 위치를 쌓아 둔다
   final List<(List<KMove>, int)> _undo = [];
+
+  // '확인 필요' 수 고치기(12-14): 주황 점 수를 누르면 둘 수 있는 가까운 자리 몇 개를 보여 주고, 고르면 그 수만 고쳐 저장한다
+  int? _fixIdx; // 고르는 중인 수(0부터), null = 아님
+  List<int> _fixCands = const [];
+  bool _fixSaving = false;
 
   @override
   void initState() {
@@ -152,7 +159,11 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
   }
 
   void _go(int n) {
-    setState(() => _at = n.clamp(0, (_work ?? _kifu)?.moves.length ?? 0));
+    setState(() {
+      _at = n.clamp(0, (_work ?? _kifu)?.moves.length ?? 0);
+      _fixIdx = null; // 다른 수로 넘기면 고르기는 그만
+      _fixCands = const [];
+    });
     _scrollStrip();
   }
 
@@ -163,6 +174,13 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
     _strip.animateTo(target.clamp(0, _strip.position.maxScrollExtent),
         duration: const Duration(milliseconds: 150), curve: Curves.easeOut);
   }
+
+  /// 판 위에 남아 있는 '확인 필요' 돌(기록기가 늦게 확정돼 자리를 못 정한 수) 칸
+  Set<int> _checks(Kifu k, Position pos) => {
+        for (var i = 0; i < _at && i < k.moves.length; i++)
+          if (k.moves[i].check && k.moves[i].x >= 0 && pos.numbers[k.moves[i].y * Kifu.n + k.moves[i].x] == i + 1)
+            k.moves[i].y * Kifu.n + k.moves[i].x
+      };
 
   // 바둑랩 상태 줄 "227수 B3"(좌표는 I 빼고 A~T, 아래에서 1)
   String _where(Kifu k) {
@@ -255,7 +273,10 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
           final cur = i + 1 == _at;
           final black = m.color == 1;
           return GestureDetector(
-            onTap: () => _go(i + 1),
+            onTap: () {
+              _go(i + 1);
+              if (m.check && _canFix) _openFix(i);
+            },
             child: Container(
               width: 38,
               height: 38,
@@ -269,13 +290,28 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
                   width: cur ? 3 : 1,
                 ),
               ),
-              child: Text('${i + 1}',
-                  style: TextStyle(
-                    fontSize: i + 1 >= 100 ? 11 : 13,
-                    fontWeight: FontWeight.w700,
-                    color: black ? Colors.white : Bl.ink,
-                    fontFeatures: Bl.tnum,
-                  )),
+              child: Stack(fit: StackFit.expand, children: [
+                Center(
+                  child: Text('${i + 1}',
+                      style: TextStyle(
+                        fontSize: i + 1 >= 100 ? 11 : 13,
+                        fontWeight: FontWeight.w700,
+                        color: black ? Colors.white : Bl.ink,
+                        fontFeatures: Bl.tnum,
+                      )),
+                ),
+                // 확인 필요(늦게 확정된 돌): 원 안 오른쪽 위 작은 점. 크기·자리는 그대로
+                if (m.check)
+                  Positioned(
+                    top: 1,
+                    right: 1,
+                    child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                            color: Bl.warn, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 1))),
+                  ),
+              ]),
             ),
           );
         },
@@ -479,7 +515,7 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
     final first = ms.first.color;
     for (var i = 0; i < ms.length; i++) {
       final c = i.isEven ? first : 3 - first;
-      if (ms[i].color != c) ms[i] = KMove(c, ms[i].x, ms[i].y);
+      if (ms[i].color != c) ms[i] = KMove(c, ms[i].x, ms[i].y, check: ms[i].check);
     }
   }
 
@@ -525,7 +561,8 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
       if (pts.isNotEmpty) b.write('A${col == 1 ? 'B' : 'W'}${pts.join()}');
     }
     for (final m in k.moves) {
-      b.write(';${m.color == 1 ? 'B' : 'W'}[${m.x < 0 ? '' : c(m.x, m.y)}]');
+      // 아직 안 고친 '확인 필요' 표시는 그대로 남긴다(고친 수·옮긴 수는 표시가 빠진다)
+      b.write(';${m.color == 1 ? 'B' : 'W'}[${m.x < 0 ? '' : c(m.x, m.y)}]${m.check && m.x >= 0 ? 'C[check needed]' : ''}');
     }
     b.write(')');
     return b.toString();
@@ -545,6 +582,132 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('저장하지 못했습니다')));
     }
+  }
+
+  // ---------------------------------------------------------------- '확인 필요' 수 고치기
+
+  static String _t(String key, String dflt) => RecAppConfig.instance.text(key, dflt);
+  int _fixNum(String key, int dflt) => int.tryParse('${RecAppConfig.instance.group('recorder')[key] ?? ''}') ?? dflt;
+
+  /// 고칠 수 있나: 서버 스위치 check_fix(기본 켬) + 찍은 사람의 끝난 판(받은 기보·확정 판·촬영 중 판은 못 고침)
+  bool get _canFix =>
+      RecAppConfig.instance.recorder('check_fix', '1') == '1' &&
+      _work == null &&
+      !_g.shared &&
+      !_g.locked &&
+      _g.status != 'recording';
+
+  /// 후보 자리: 그 수 바로 앞 판에서 빈칸이고, 그 색이 둘 수 있고(자충 아님), 뒤에 다른 수가 놓인 자리가 아닌 곳 가운데
+  /// 원래 자리에서 가까운 순으로 [check_fix_choices]개(반경 [check_fix_radius]칸). 엔진은 후보를 따로 내지 않는다(SGF 엔 표시만)
+  List<int> _candidates(Kifu k, int i) {
+    final m = k.moves[i];
+    if (m.x < 0) return const [];
+    final before = k.position(i).board;
+    final later = {for (var j = i + 1; j < k.moves.length; j++) if (k.moves[j].x >= 0) k.moves[j].y * Kifu.n + k.moves[j].x};
+    final r = _fixNum('check_fix_radius', 2).clamp(1, 6);
+    final want = _fixNum('check_fix_choices', 3).clamp(1, 6);
+    final out = <(double, int)>[];
+    for (var y = m.y - r; y <= m.y + r; y++) {
+      for (var x = m.x - r; x <= m.x + r; x++) {
+        if (x < 0 || y < 0 || x >= Kifu.n || y >= Kifu.n || (x == m.x && y == m.y)) continue;
+        final p = y * Kifu.n + x;
+        if (before[p] != 0 || later.contains(p) || !Kifu.legal(before, p, m.color)) continue;
+        final dx = (x - m.x).toDouble(), dy = (y - m.y).toDouble();
+        out.add((dx * dx + dy * dy, p));
+      }
+    }
+    out.sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+    return [for (final e in out.take(want)) e.$2];
+  }
+
+  void _openFix(int i) {
+    final k = _kifu;
+    if (k == null || i < 0 || i >= k.moves.length || !k.moves[i].check) return;
+    final c = _candidates(k, i);
+    RecLog.instance.add('check_fix_open', {'game': _g.id, 'move': i + 1, 'cands': c.length});
+    setState(() {
+      _fixIdx = i;
+      _fixCands = c;
+      _at = i + 1;
+    });
+    _scrollStrip();
+  }
+
+  void _closeFix() => setState(() {
+        _fixIdx = null;
+        _fixCands = const [];
+      });
+
+  /// 고른 자리로(p = null 이면 지금 자리가 맞다 → 표시만 지움). 기존 수순 고치기 길(PUT moves → f_sgf·game_edits)로 저장
+  Future<void> _applyFix(int? p) async {
+    final i = _fixIdx, k = _kifu;
+    if (i == null || k == null || _fixSaving) return;
+    final m = k.moves[i];
+    final ms = List<KMove>.from(k.moves);
+    ms[i] = p == null ? KMove(m.color, m.x, m.y) : KMove(m.color, p % Kifu.n, p ~/ Kifu.n);
+    setState(() => _fixSaving = true);
+    try {
+      final g = await RecorderApi.instance.putMoves(_g.id, _toSgf(Kifu(List<int>.from(k.setup), ms)));
+      RecLog.instance.add('check_fix', {
+        'game': _g.id, 'move': i + 1, 'from': m.y * Kifu.n + m.x, 'to': p, 'keep': p == null,
+        'choice': p == null ? -1 : _fixCands.indexOf(p), 'cands': _fixCands.length,
+      });
+      setState(() {
+        _g = g;
+        _fixIdx = null;
+        _fixCands = const [];
+      });
+      await _reloadSgf();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_t('check_fix_saved', '고친 수를 저장했어요(원본은 그대로)'))));
+      }
+    } catch (e) {
+      RecLog.instance.add('check_fix_fail', {'game': _g.id, 'move': i + 1, 'error': '$e'});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('저장하지 못했습니다')));
+    } finally {
+      if (mounted) setState(() => _fixSaving = false);
+    }
+  }
+
+  /// 보기 화면에서 판 누름: 고르는 중이면 후보 고르기, 아니면 주황 점 돌을 누를 때 고르기 시작
+  void _viewTap(Offset p, double size, Kifu k, Position pos) {
+    final kk = size / (18 * 20 + 2 * blMargin), o = blMargin * kk;
+    final x = ((p.dx - o) / (20 * kk)).round(), y = ((p.dy - o) / (20 * kk)).round();
+    if (x < 0 || x > 18 || y < 0 || y > 18) return;
+    final at = y * Kifu.n + x;
+    if (_fixIdx != null) {
+      if (_fixCands.contains(at)) unawaited(_applyFix(at));
+      return;
+    }
+    if (!_canFix || !_checks(k, pos).contains(at)) return;
+    final no = pos.numbers[at];
+    if (no > 0) _openFix(no - 1);
+  }
+
+  // 고르는 중 아래 줄(_nav 와 같은 높이 56)
+  Widget _fixBar() {
+    final i = _fixIdx!;
+    return Container(
+      height: 56,
+      color: Bl.card,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(children: [
+        Expanded(
+          child: Text(
+              _fixCands.isEmpty
+                  ? _t('check_fix_none', '${i + 1}수: 둘 수 있는 가까운 빈 자리가 없어요')
+                  : _t('check_fix_hint', '${i + 1}수가 놓인 자리를 판에서 골라 주세요(파란 번호)'),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, color: Bl.ink)),
+        ),
+        TextButton(onPressed: _fixSaving ? null : _closeFix, child: const Text('취소')),
+        FilledButton(
+            style: appPrimaryButton().copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 40))),
+            onPressed: _fixSaving ? null : () => _applyFix(null),
+            child: Text(_t('check_fix_keep', '지금 자리 맞아요'))),
+      ]),
+    );
   }
 
   Future<void> _swap() async {
@@ -624,6 +787,11 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
       unawaited(_swap());
       return;
     }
+    if (v == 'score') {
+      // 사진으로 계가(12-14): 이 판의 기보에서 따낸 돌을 가져가 한국식으로 센다
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => ScoreScreen(kifu: _kifu, gameId: _g.id)));
+      return;
+    }
     if (v == 'history') {
       unawaited(_history());
       return;
@@ -701,6 +869,11 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
                               gameId: _g.id, kifu: k, sgf: _sgf!, title: g.players ?? '대국 기록', startAt: _at))),
                 ),
               ),
+            if (ScoreScreen.enabled && k != null)
+              IconButton(
+                  tooltip: ScoreScreen.buttonText,
+                  icon: const Icon(Icons.calculate_outlined),
+                  onPressed: () => _menu('score')),
             IconButton(
                 tooltip: '이름 고치기',
                 icon: const Icon(Icons.edit_outlined),
@@ -713,6 +886,7 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
                   if (!_g.shared && !_g.locked) const PopupMenuItem(value: 'edit', child: Text('수순 고치기')),
                   if (!_g.shared && !_g.locked) const PopupMenuItem(value: 'swap', child: Text('흑백 바꾸기')),
                   if (_g.edited.isNotEmpty) const PopupMenuItem(value: 'history', child: Text('수정 이력·원본으로')),
+                  if (ScoreScreen.enabled) PopupMenuItem(value: 'score', child: Text(ScoreScreen.buttonText)),
                   PopupMenuItem(value: 'copy', child: Text('기보(SGF) 복사')),
                   // 기보 공유하기: 공유 번호 + 링크(서버 share_link 스위치)
                   if (!_g.shared) const PopupMenuItem(value: 'sharecode', child: Text('기보 공유하기')),
@@ -743,11 +917,14 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
                               aspectRatio: 1,
                               child: LayoutBuilder(
                                 builder: (_, c) => GestureDetector(
-                                  onTapUp:
-                                      _work == null ? null : (d) => _boardTap(d.localPosition, c.biggest.shortestSide),
+                                  onTapUp: _work == null
+                                      ? (d) => _viewTap(d.localPosition, c.biggest.shortestSide, k, pos)
+                                      : (d) => _boardTap(d.localPosition, c.biggest.shortestSide),
                                   child: CustomPaint(
                                     painter: BlBoardPainter(pos.board,
-                                        numbers: _numbers ? pos.numbers : null, lastAt: pos.lastAt, lastNo: _at),
+                                        numbers: _numbers ? pos.numbers : null, lastAt: pos.lastAt, lastNo: _at,
+                                        checks: _checks(k, pos)),
+                                    foregroundPainter: _fixIdx == null ? null : _CandPainter(_fixCands),
                                     size: Size.infinite,
                                   ),
                                 ),
@@ -785,7 +962,7 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
                         ),
                       ),
                       // 고치는 중엔 같은 높이 자리에 고치기 줄(판 크기 안 바뀜). 수 넘기기는 판을 좌우로 밀어서
-                      _work != null ? _editBar() : _nav(k),
+                      _work != null ? _editBar() : (_fixIdx != null ? _fixBar() : _nav(k)),
                     ]),
                   ),
       ),
@@ -798,7 +975,8 @@ class _RecorderGameScreenState extends State<RecorderGameScreen> {
 class KMove {
   final int color; // 1 흑, 2 백
   final int x, y; // -1 = 한 수 쉼
-  KMove(this.color, this.x, this.y);
+  final bool check; // 기록기가 늦게 확정된 돌이라 자리를 사람이 확인해야 함(SGF C[check needed], 12-14)
+  KMove(this.color, this.x, this.y, {this.check = false});
 }
 
 class Position {
@@ -826,10 +1004,10 @@ class Kifu {
       }
     }
     final moves = <KMove>[];
-    for (final m in RegExp(r';([BW])\[([a-s]{2})?\]').allMatches(sgf)) {
+    for (final m in RegExp(r';([BW])\[([a-s]{2})?\](C\[check needed\])?').allMatches(sgf)) {
       final col = m.group(1) == 'B' ? 1 : 2;
       final p = m.group(2);
-      moves.add(p == null ? KMove(col, -1, -1) : KMove(col, _c(p[0]), _c(p[1])));
+      moves.add(p == null ? KMove(col, -1, -1) : KMove(col, _c(p[0]), _c(p[1]), check: m.group(3) != null));
     }
     return Kifu(setup, moves);
   }
@@ -868,6 +1046,16 @@ class Kifu {
     return Position(b, num, lastAt, capB, capW);
   }
 
+  /// 빈칸 p 에 color 가 둘 수 있나(따낼 수 있거나, 두고 나서 활로가 있으면). 패는 보지 않는다
+  static bool legal(List<int> board, int p, int color) {
+    if (board[p] != 0) return false;
+    final b = List<int>.from(board)..[p] = color;
+    for (final nb in _nbs(p)) {
+      if (b[nb] == 3 - color && !_hasLiberty(b, _group(b, nb))) return true;
+    }
+    return _hasLiberty(b, _group(b, p));
+  }
+
   static List<int> _nbs(int p) {
     final x = p % n, y = p ~/ n;
     return [if (x > 0) p - 1, if (x < n - 1) p + 1, if (y > 0) p - n, if (y < n - 1) p + n];
@@ -887,4 +1075,37 @@ class Kifu {
   }
 
   static bool _hasLiberty(List<int> b, List<int> g) => g.any((p) => _nbs(p).any((q) => b[q] == 0));
+}
+
+/// 고르는 중 후보 자리: 파란 테두리 원 + 번호(판 그리기와 같은 자리 계산)
+class _CandPainter extends CustomPainter {
+  _CandPainter(this.cands);
+  final List<int> cands;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.shortestSide;
+    final k = s / (18 * 20 + 2 * blMargin), o = blMargin * k;
+    const blue = Color(0xFF2563EB);
+    for (var n = 0; n < cands.length; n++) {
+      final p = cands[n];
+      final c = Offset(o + (p % 19) * 20 * k, o + (p ~/ 19) * 20 * k);
+      canvas.drawCircle(c, 8.6 * k, Paint()..color = Colors.white.withValues(alpha: 0.85));
+      canvas.drawCircle(
+          c,
+          8.6 * k,
+          Paint()
+            ..color = blue
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.2 * k);
+      final tp = TextPainter(
+          text: TextSpan(text: '${n + 1}', style: TextStyle(color: blue, fontSize: 10 * k, fontWeight: FontWeight.w800)),
+          textDirection: TextDirection.ltr)
+        ..layout();
+      tp.paint(canvas, c - Offset(tp.width / 2, tp.height / 2));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CandPainter old) => old.cands != cands;
 }

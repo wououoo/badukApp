@@ -473,12 +473,19 @@ class BoardCheck {
   final List<List<double>> corners; // 보낸 사진 좌표, 시계 방향 네 귀
   final double width, height;
   final double? angle, cell;
-  BoardCheck(this.found, this.state, this.message, this.corners, this.width, this.height, this.angle, this.cell);
+  BoardCheck(this.found, this.state, this.message, this.corners, this.width, this.height, this.angle, this.cell,
+      {this.reason, this.source = 'server'});
 
-  factory BoardCheck.fromJson(Map<String, dynamic> j) => BoardCheck(
+  /// 왜 그런지(12-14): ok | none 판이 안 보임 | dark 어두움 | steep 너무 비스듬함 | far 너무 멂. 옛 서버는 null
+  final String? reason;
+
+  /// 어디서 찾았나: phone(폰 안 엔진) | server
+  final String source;
+
+  factory BoardCheck.fromJson(Map<String, dynamic> j, {String source = 'server', String? message}) => BoardCheck(
         j['found'] == true,
         (j['state'] ?? 'none') as String,
-        (j['message'] ?? '') as String,
+        message ?? (j['message'] ?? '') as String,
         ((j['corners'] ?? []) as List)
             .map((p) => (p as List).map((v) => (v as num).toDouble()).toList())
             .toList(),
@@ -486,6 +493,8 @@ class BoardCheck {
         ((j['height'] ?? 1) as num).toDouble(),
         (j['angle'] as num?)?.toDouble(),
         (j['cell'] as num?)?.toDouble(),
+        reason: j['reason'] as String?,
+        source: source,
       );
 }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 
 /// 바둑랩(web/src/styles/base.css) 색·크기를 그대로 옮긴 기록기 화면 공통값.
@@ -65,7 +66,8 @@ class BlBoardPainter extends CustomPainter {
   final List<int>? numbers;
   final int? lastAt;
   final int? lastNo;
-  BlBoardPainter(this.board, {this.numbers, this.lastAt, this.lastNo});
+  final Set<int>? checks; // 기록기 '확인 필요' 돌(12-14): 돌 오른쪽 위에 작은 주황 점
+  BlBoardPainter(this.board, {this.numbers, this.lastAt, this.lastNo, this.checks});
 
   static const n = 19;
 
@@ -159,9 +161,15 @@ class BlBoardPainter extends CustomPainter {
               ..strokeWidth = 1.6 * k);
       }
     }
+    for (final i in checks ?? const <int>{}) {
+      if (board[i] == 0) continue;
+      final c = at(i) + Offset(6.6 * k, -6.6 * k);
+      canvas.drawCircle(c, 3.0 * k, Paint()..color = Colors.white);
+      canvas.drawCircle(c, 2.2 * k, Paint()..color = Bl.warn);
+    }
   }
 
   @override
   bool shouldRepaint(covariant BlBoardPainter old) =>
-      old.board != board || old.numbers != numbers || old.lastAt != lastAt;
+      old.board != board || old.numbers != numbers || old.lastAt != lastAt || !setEquals(old.checks, checks);
 }

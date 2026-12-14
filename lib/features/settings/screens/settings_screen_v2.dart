@@ -505,6 +505,11 @@ class _SettingsScreenV2State extends ConsumerState<SettingsScreenV2> {
               onTap: () => context.push('/privacy'),
             ),
             _buildSettingsTile(
+              icon: Icons.code,
+              title: '오픈소스 라이선스',
+              onTap: () => showLicensePage(context: context, applicationName: '바둑패스', applicationVersion: _appVersion),
+            ),
+            _buildSettingsTile(
               icon: Icons.info_outline,
               title: '앱 버전',
               subtitle: _appVersion,

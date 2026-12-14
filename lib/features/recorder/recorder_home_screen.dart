@@ -12,6 +12,7 @@ import 'recorder_api.dart';
 import 'recorder_game_screen.dart';
 import 'recorder_tour.dart';
 import 'recorder_ui.dart';
+import 'score/score_screen.dart';
 import 'recorder_uploader.dart';
 
 /// 기록기: 내 대국 목록 + 새 대국 기록(12-13 정리판).
@@ -1079,14 +1080,32 @@ class _RecorderHomeScreenState extends State<RecorderHomeScreen> {
                       label: Text('${_picked.length}개 폴더로 옮기기',
                           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                     )
-                  : FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                          backgroundColor: Bl.ours,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Bl.rs))),
-                      onPressed: _newRecord,
-                      icon: const Icon(Icons.add),
-                      label: const Text('새 대국 기록', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                    ),
+                  : Row(children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                              minimumSize: const Size.fromHeight(52),
+                              backgroundColor: Bl.ours,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Bl.rs))),
+                          onPressed: _newRecord,
+                          icon: const Icon(Icons.add),
+                          label: const Text('새 대국 기록', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                      // 사진으로 계가(12-14, 무료): 아무 판이나 사진 한 장으로. 서버 score.enabled 로 끈다
+                      if (ScoreScreen.enabled) ...[
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 52),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Bl.rs))),
+                          onPressed: () => Navigator.of(context, rootNavigator: true)
+                              .push(MaterialPageRoute(builder: (_) => const ScoreScreen())),
+                          icon: const Icon(Icons.calculate_outlined),
+                          label: Text(ScoreScreen.buttonText),
+                        ),
+                      ],
+                    ]),
             ),
           ),
           body: Column(children: [

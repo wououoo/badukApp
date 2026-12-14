@@ -9,6 +9,7 @@ import '../../core/widgets/confirm_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image/image.dart' as img;
+import 'package:path_provider/path_provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../analysis/katago/game_analysis.dart';
@@ -25,7 +26,10 @@ import 'recorder_uploader.dart';
 
 /// 대국 촬영 화면 (가로 고정).
 ///
-/// 촬영 전: 미리보기를 1.5초마다 한 장 서버로 보내 판 네 귀를 찾고, 화면 위에 틀을 그린다.
+/// 촬영 전: 미리보기를 1.5초마다 한 장 폰 안 엔진(rec_engine detectBoard)으로 판 네 귀를 찾고, 화면 위에 틀을 그린다.
+///   (12-14) 서버 detect.local=0 이거나 폰 엔진이 예외를 내면 예전처럼 서버(/api/rec/detect)로 보낸다.
+///   처음 여는 사람에게는 폰 거치 방법 안내를 먼저 보이고, 찾기 결과는 이유별(안 보임·어두움·비스듬함·멂)로 알린다.
+///   안내 봄·찾기 시도/결과·촬영 시작·그냥 나감을 RecLog 로 남겨 어디서 그만두는지 서버 로그에서 본다.
 ///   초록 = 기준 통과(각도 45° 이상·한 칸 35px 이상), 노랑 = 더 높이/더 가까이, 없음 = 판을 못 찾음.
 /// 촬영 중: 1분마다 영상 조각을 끊어 대기열에 넣고, 대기열이 S3 로 올린다.
 /// 화면은 꺼지지 않게 하고, 앱이 뒤로 가면 그때까지 찍은 조각을 저장한 뒤 돌아오면 이어서 찍는다.
@@ -48,6 +52,8 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
 
   CameraController? _cam;
   String? _error;
+  bool _initing = false; // 카메라 여는 중(겹쳐 열면 권한 요청이 겹쳐 실패한다)
+  bool _denied = false; // 카메라 권한 거절: 자동으로 다시 묻지 않는다(묻기→멈춤→재개 무한 반복 막기)
   String? _gameId;
   int _seq = 0;
   bool _recording = false; // 대국 기록 중(조각 사이 잠깐 멈춘 때도 true)
@@ -65,6 +71,16 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
   bool _detecting = false;
   bool _streaming = false;
   DateTime _lastDetect = DateTime.fromMillisecondsSinceEpoch(0);
+  int _localFails = 0; // 폰 판 찾기 예외 연속 횟수(3번이면 이 화면에선 서버로만)
+  int _tries = 0, _oks = 0;
+  final Map<String, int> _why = {}; // 찾기 결과 이유별 횟수(이탈 분석용)
+  final DateTime _openedAt = DateTime.now();
+  bool _started = false; // 이 화면에서 촬영을 한 번이라도 시작했나
+  bool _guideSeen = false;
+
+  Map<String, dynamic> get _dcfg => RecAppConfig.instance.group('detect');
+  String _dget(String k, String d) => '${_dcfg[k] ?? d}';
+  static String _t(String key, String dflt) => RecAppConfig.instance.text(key, dflt);
 
   @override
   void initState() {
@@ -81,10 +97,86 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
     SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft]);
     _initCamera();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
+    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_maybeGuide()));
+  }
+
+  // ---------------------------------------------------------------- 처음 쓰는 사람 안내(12-14)
+
+  static Future<File> _guideFlag() async => File('${(await getApplicationSupportDirectory()).path}/rec_mount_guide_seen');
+
+  /// 처음 여는 사람(또는 서버 detect.guide_always=1)에게만 거치 안내. 서버 detect.guide=0 이면 안 띄움
+  Future<void> _maybeGuide() async {
+    var first = false;
+    try {
+      first = !await (await _guideFlag()).exists();
+    } catch (_) {}
+    RecLog.instance.add('capture_open', {'guide_first': first, 'tour': widget.tour != null});
+    if (_dget('guide', '1') != '1') return;
+    if (!first && _dget('guide_always', '0') != '1') return;
+    if (mounted) await _showGuide(first: first);
+  }
+
+  Future<void> _showGuide({bool first = false}) async {
+    _guideSeen = true;
+    final t0 = DateTime.now();
+    RecLog.instance.add('guide_shown', {'first': first});
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 40, vertical: 16),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            const SizedBox(width: 220, height: 170, child: CustomPaint(painter: _MountGuidePainter())),
+            const SizedBox(width: 16),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Text(_t('guide_title', '폰은 이렇게 두세요'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 10),
+                  for (final (n, key, d) in [
+                    (1, 'guide_1', '판 옆에 거치대를 세우고 폰을 가로로 끼워 주세요.'),
+                    (2, 'guide_2', '판을 비스듬히 위에서 내려다보게, 네 귀가 모두 화면에 들어오게 맞춰 주세요.'),
+                    (3, 'guide_3', '확대(줌)는 쓰지 말고, 대국 중에는 폰을 움직이지 마세요.'),
+                    (4, 'guide_4', '틀이 초록색이 되면 [기록 시작]을 누르세요.'),
+                  ])
+                    if (_t(key, d).isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text('$n. ${_t(key, d)}', style: const TextStyle(fontSize: 14, height: 1.4)),
+                      ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FilledButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: Text(_t('guide_ok', '알겠어요')),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+    RecLog.instance.add('guide_done', {'first': first, 'secs': DateTime.now().difference(t0).inSeconds});
+    try {
+      await (await _guideFlag()).writeAsString('1');
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    if (!_started) {
+      // 촬영 없이 나감: 어디서 그만뒀는지(찾기 몇 번·이유별·안내 봄)
+      RecLog.instance.add('capture_leave', {
+        'secs': DateTime.now().difference(_openedAt).inSeconds, 'tries': _tries, 'oks': _oks, 'why': _why,
+        'last': _check?.reason ?? _check?.state, 'guide': _guideSeen, 'camera': _cam != null, 'denied': _denied, 'error': _error != null,
+      });
+      unawaited(RecLog.instance.flush());
+    }
     WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
     _beat?.cancel();
@@ -97,6 +189,23 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
   }
 
   Future<void> _initCamera() async {
+    if (_initing || _denied) return;
+    _initing = true;
+    try {
+      await _openCamera();
+    } finally {
+      _initing = false;
+    }
+  }
+
+  static String get _camFailText =>
+      RecAppConfig.instance.text('camera_fail', '카메라를 열지 못했어요. 앱을 닫았다가 다시 열어 주세요.');
+
+  static bool _isDenied(Object e) =>
+      e is CameraException &&
+      const {'CameraAccessDenied', 'CameraAccessDeniedWithoutPrompt', 'CameraAccessRestricted'}.contains(e.code);
+
+  Future<void> _openCamera() async {
     try {
       final cams = await availableCameras();
       // 뒷면 카메라 가운데 번호가 가장 작은 것 = 기본 광각(1배) 렌즈(초광각·망원은 뒤 번호)
@@ -123,12 +232,28 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
         } catch (e, st) {
           errs.add('${errs.length + 1}) $e\n${st.toString().split('\n').take(4).join('\n')}');
           await t.dispose().catchError((_) {});
+          if (_isDenied(e)) break; // 권한 문제면 다른 설정으로 다시 열어 봐야 소용없다
         }
+      }
+      if (c == null && errs.isNotEmpty && errs.last.contains('CameraAccess')) {
+        RecLog.instance.add('camera_denied', {'error': errs.last.split('\n').first});
+        unawaited(RecLog.instance.flush());
+        if (mounted) {
+          _denied = true;
+          final m = ScaffoldMessenger.maybeOf(context);
+          Navigator.of(context).maybePop();
+          m?.showSnackBar(SnackBar(
+            duration: const Duration(seconds: 5),
+            content: Text(RecAppConfig.instance.text('camera_denied',
+                '대국을 찍으려면 카메라 권한이 필요해요. 휴대폰 설정 → 애플리케이션 → 바둑패스 → 권한에서 카메라를 허용해 주세요.')),
+          ));
+        }
+        return;
       }
       if (c == null) {
         RecLog.instance.add('camera_fail', {'errors': errs});
         unawaited(RecLog.instance.flush());
-        if (mounted) setState(() => _error = '카메라를 열지 못했습니다. 이 화면을 찍어 보내 주세요.\n\n${errs.join('\n\n')}');
+        if (mounted) setState(() => _error = _camFailText);
         return;
       }
       if (!mounted) {
@@ -150,8 +275,7 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
     } catch (e, st) {
       RecLog.instance.error('initCamera', e, st);
       if (mounted) {
-        setState(() => _error = '카메라를 열지 못했습니다. 이 화면을 찍어 보내 주세요.\n\n$e\n'
-            '${st.toString().split('\n').take(6).join('\n')}');
+        setState(() => _error = _camFailText);
       }
     }
   }
@@ -164,17 +288,51 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
     if (state == AppLifecycleState.resumed) unawaited(RecDnd.recheck());
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
       if (c != null) {
-        _cam = null;
+        // 화면에서도 바로 뺀다: 미리보기가 닫힌 카메라를 그리면 배포판에서 회색 화면이 된다
+        if (mounted) {
+          setState(() => _cam = null);
+        } else {
+          _cam = null;
+        }
         _streaming = false;
         unawaited(() async {
           await _stopChunk(c);
           await c.dispose();
         }());
       }
-    } else if (state == AppLifecycleState.resumed && _cam == null) {
+    } else if (state == AppLifecycleState.resumed && _cam == null && !_denied) {
       _initCamera();
     }
   }
+
+  /// 카메라 권한이 없을 때: 오류 대신 안내 + 다시 묻기(사용자가 누를 때만)
+  Widget _deniedView() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.no_photography_outlined, color: Colors.white70, size: 48),
+            const SizedBox(height: 12),
+            Text(RecAppConfig.instance.text('camera_denied', '대국을 찍으려면 카메라 권한이 필요해요.\n다시 물어보지 않으면 휴대폰 설정 → 애플리케이션 → 바둑패스 → 권한 → 카메라를 허용해 주세요.'),
+                textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.5)),
+            const SizedBox(height: 16),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
+                onPressed: () => Navigator.of(context).maybePop(),
+                child: const Text('나가기'),
+              ),
+              const SizedBox(width: 12),
+              FilledButton(
+                onPressed: () {
+                  setState(() => _denied = false);
+                  _initCamera();
+                },
+                child: const Text('카메라 허용하기'),
+              ),
+            ]),
+          ]),
+        ),
+      );
 
   // ---------------------------------------------------------------- 판 찾기
 
@@ -184,7 +342,8 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
     try {
       await c.startImageStream((f) {
         _lastFrame = f;
-        if (!_detecting && DateTime.now().difference(_lastDetect) > const Duration(milliseconds: 1500)) {
+        final every = int.tryParse(_dget('every_ms', '1500')) ?? 1500;
+        if (!_detecting && DateTime.now().difference(_lastDetect) > Duration(milliseconds: every.clamp(300, 10000))) {
           _detect();
         }
       });
@@ -209,11 +368,40 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
     _detecting = true;
     _lastDetect = DateTime.now();
     try {
-      final p = f.planes.first; // 밝기(Y) 면만 쓴다: 판 찾기는 흑백으로 충분하다
-      final jpeg = await compute(_yToJpeg, _YPlane(Uint8List.fromList(p.bytes), f.width, f.height, p.bytesPerRow));
-      final r = await RecorderApi.instance.detect(jpeg);
-      if (r.state != _check?.state) {
-        RecLog.instance.add('detect', {'state': r.state, 'angle': r.angle, 'cell': r.cell});
+      BoardCheck? r;
+      int? ms;
+      // 1) 폰 안 엔진(서버 detect.local, 기본 켬). 예외면 이번엔 서버로, 3번 연속이면 이 화면에선 서버로만
+      if (_dget('local', '1') == '1' && _localFails < 3) {
+        try {
+          final j = await RecorderLive.instance.detectLocal(f, _dcfg);
+          ms = j['ms'] as int?;
+          r = BoardCheck.fromJson(j, source: 'phone', message: _reasonText(j['reason'] as String?));
+          _localFails = 0;
+        } catch (e) {
+          _localFails++;
+          RecLog.instance.add('detect_local_fail', {'error': '$e'.split('\n').first, 'n': _localFails});
+        }
+      }
+      // 2) 서버(예전 길)
+      if (r == null) {
+        final sw = Stopwatch()..start();
+        final p = f.planes.first; // 밝기(Y) 면만 쓴다: 판 찾기는 흑백으로 충분하다
+        final jpeg = await compute(_yToJpeg, _YPlane(Uint8List.fromList(p.bytes), f.width, f.height, p.bytesPerRow));
+        final s = await RecorderApi.instance.detect(jpeg);
+        ms = sw.elapsedMilliseconds;
+        final m = s.reason == null ? null : _reasonText(s.reason);
+        r = m == null
+            ? s
+            : BoardCheck(s.found, s.state, m, s.corners, s.width, s.height, s.angle, s.cell, reason: s.reason, source: 'server');
+      }
+      _tries++;
+      if (r.state == 'ok') _oks++;
+      final why = r.reason ?? r.state;
+      _why[why] = (_why[why] ?? 0) + 1;
+      if (_tries == 1) RecLog.instance.add('detect_try', {'source': r.source, 'ms': ms});
+      if (r.state != _check?.state || r.reason != _check?.reason) {
+        RecLog.instance.add('detect', {'state': r.state, 'reason': r.reason, 'source': r.source, 'ms': ms, 'angle': r.angle,
+          'cell': r.cell, 'tries': _tries});
       }
       if (mounted && !_recording) setState(() => _check = r);
     } catch (e) {
@@ -222,6 +410,16 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
       _detecting = false;
     }
   }
+
+  /// 찾기 이유별 안내(서버 texts). 모르는 이유면 null(서버 문구 그대로)
+  static String? _reasonText(String? reason) => switch (reason) {
+        'ok' => _t('detect_ok', '판을 찾았어요. 오른쪽 [기록 시작]을 눌러 주세요.'),
+        'none' => _t('detect_none', '바둑판이 안 보여요. 판 네 귀가 모두 화면에 들어오게 해 주세요.'),
+        'dark' => _t('detect_dark', '너무 어두워요. 불을 켜거나 밝은 곳에서 찍어 주세요.'),
+        'steep' => _t('detect_steep', '너무 비스듬해요. 폰을 더 높이 올려 판을 내려다보게 해 주세요.'),
+        'far' => _t('detect_far', '판이 너무 작게 보여요. 폰을 판에 조금 더 가까이 두세요.'),
+        _ => null,
+      };
 
   // ---------------------------------------------------------------- 녹화
 
@@ -290,6 +488,7 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
   Future<void> _start({bool force = false}) async {
     if (_cam == null || _busy) return;
     if (!force && _check?.state != 'ok') {
+      RecLog.instance.add('start_unready', {'detect': _check?.state, 'reason': _check?.reason, 'tries': _tries});
       final ok = await showConfirm(context, title: '판이 아직 잘 안 잡혔어요', message: '${_check?.message ?? '바둑판을 찾지 못했어요.'}\n이대로 찍으면 기보가 틀릴 수 있어요. 그래도 시작할까요?', cancelText: '다시 맞추기', okText: '그래도 시작');
       if (ok != true) return;
     }
@@ -315,7 +514,10 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
       if (mounted) unawaited(RecDnd.on(context));
       await RecorderLive.instance.start(gameId: id);
       _liveSentMoves = -1;
-      RecLog.instance.add('start', {'game': id, 'force': force, 'detect': _check?.state, 'angle': _check?.angle, 'cell': _check?.cell});
+      _started = true;
+      RecLog.instance.add('start', {'game': id, 'force': force, 'detect': _check?.state, 'reason': _check?.reason, 'source': _check?.source,
+        'angle': _check?.angle, 'cell': _check?.cell, 'tries': _tries, 'oks': _oks, 'why': _why, 'guide': _guideSeen,
+        'secs': DateTime.now().difference(_openedAt).inSeconds});
       unawaited(RecLog.instance.snapshot('start'));
       await _startChunk();
     } on TableBusy catch (e) {
@@ -470,11 +672,20 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  chk == null ? '바둑판을 찾는 중…' : chk.message,
-                  style: TextStyle(color: _stateColor, fontSize: 15, fontWeight: FontWeight.w600),
+                  chk == null ? _t('detect_searching', '바둑판을 찾는 중…') : chk.message,
+                  style: TextStyle(color: _stateColor, fontSize: chk?.state == 'ok' ? 17 : 15, fontWeight: FontWeight.w700),
                 ),
               ),
             ]),
+            if (chk != null && chk.state != 'ok' && _tries >= 3 && _dget('guide', '1') == '1')
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  style: TextButton.styleFrom(foregroundColor: Colors.white, padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                  onPressed: () => _showGuide(),
+                  child: Text(_t('guide_again', '폰 두는 방법 다시 보기')),
+                ),
+              ),
             const SizedBox(height: 8),
             const Text(
               '판 네 귀가 모두 화면에 들어오게, 비스듬히 위에서 찍어 주세요. 확대(줌)는 쓰지 마세요. '
@@ -509,16 +720,28 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
           child: Stack(
             children: [
               Positioned.fill(
-                child: _error != null
-                    ? SingleChildScrollView(
-                        padding: const EdgeInsets.all(16),
-                        child: SelectableText(_error!, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                child: _denied
+                    ? _deniedView()
+                    : _error != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(mainAxisSize: MainAxisSize.min, children: [
+                            Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 15)),
+                            const SizedBox(height: 16),
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
+                              onPressed: () => Navigator.of(context).maybePop(),
+                              child: const Text('나가기'),
+                            ),
+                          ]),
+                        ),
                       )
                     : (c == null || !c.value.isInitialized)
                         ? const Center(child: CircularProgressIndicator())
                         : _preview(c),
               ),
-              if (!_recording && _error == null)
+              if (!_recording && _error == null && !_denied)
                 Positioned(left: 12, top: 12, bottom: 12, child: _guidePanel()),
               // 기보 공유하기: 오른쪽 위 조작 줄(판 위를 덮지 않게, 자리 고정)
               if (_recording && _gameId != null && widget.tour == null)
@@ -545,6 +768,14 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (!_recording && _check?.state == 'ok')
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          decoration: BoxDecoration(color: const Color(0xFF34C759), borderRadius: BorderRadius.circular(20)),
+                          child: Text(_t('detect_go', '눌러서 촬영 시작'),
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                        ),
                       if (_recording)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -603,13 +834,22 @@ class _BoardFramePainter extends CustomPainter {
       i == 0 ? path.moveTo(p.dx, p.dy) : path.lineTo(p.dx, p.dy);
     }
     path.close();
-    canvas.drawPath(path, Paint()..color = color.withValues(alpha: 0.18));
+    final ok = check.state == 'ok';
+    canvas.drawPath(path, Paint()..color = color.withValues(alpha: ok ? 0.24 : 0.14));
     canvas.drawPath(
         path,
         Paint()
           ..color = color
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 4);
+          ..strokeWidth = ok ? 7 : 3);
+    if (ok) {
+      // 찾았을 때: 네 귀에 점을 찍어 '여기가 판'임을 분명히
+      for (final c in check.corners) {
+        final p = Offset(c[0] * sx, c[1] * sy);
+        canvas.drawCircle(p, 9, Paint()..color = Colors.white);
+        canvas.drawCircle(p, 6, Paint()..color = color);
+      }
+    }
   }
 
   @override
@@ -637,4 +877,63 @@ Uint8List _yToJpeg(_YPlane p) {
     }
   }
   return Uint8List.fromList(img.encodeJpg(out, quality: 85));
+}
+
+/// 거치 안내 그림(이모지·사진 없이 선으로): 탁자 위 판(원근), 판 옆 거치대 위 폰이 비스듬히 내려다본다
+class _MountGuidePainter extends CustomPainter {
+  const _MountGuidePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final line = Paint()
+      ..color = const Color(0xFF374151)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    // 탁자
+    canvas.drawLine(Offset(0, h * 0.86), Offset(w, h * 0.86), line);
+    // 판(원근 사다리꼴)
+    final b = [Offset(w * 0.42, h * 0.62), Offset(w * 0.92, h * 0.62), Offset(w * 1.0, h * 0.84), Offset(w * 0.34, h * 0.84)];
+    final board = Path()..addPolygon(b, true);
+    canvas.drawPath(board, Paint()..color = const Color(0xFFE8C77E));
+    canvas.drawPath(board, line);
+    final grid = Paint()
+      ..color = const Color(0xFF8A6A2A)
+      ..strokeWidth = 1;
+    for (var i = 1; i < 6; i++) {
+      final t = i / 6;
+      canvas.drawLine(Offset.lerp(b[0], b[3], t)!, Offset.lerp(b[1], b[2], t)!, grid);
+      canvas.drawLine(Offset.lerp(b[0], b[1], t)!, Offset.lerp(b[3], b[2], t)!, grid);
+    }
+    // 거치대(기둥 + 받침)
+    final stand = Paint()
+      ..color = const Color(0xFF6B7280)
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(w * 0.16, h * 0.86), Offset(w * 0.16, h * 0.22), stand);
+    canvas.drawLine(Offset(w * 0.06, h * 0.86), Offset(w * 0.26, h * 0.86), stand);
+    // 폰(기울어진 직사각형)
+    canvas.save();
+    canvas.translate(w * 0.2, h * 0.18);
+    canvas.rotate(0.75);
+    final phone = RRect.fromRectAndRadius(const Rect.fromLTWH(-6, -22, 12, 44), const Radius.circular(3));
+    canvas.drawRRect(phone, Paint()..color = const Color(0xFF111827));
+    canvas.restore();
+    // 보는 방향(점선 대신 연한 선 두 개): 폰에서 판 먼 귀·가까운 귀로
+    final view = Paint()
+      ..color = const Color(0xFF34C759)
+      ..strokeWidth = 2;
+    final eye = Offset(w * 0.24, h * 0.22);
+    canvas.drawLine(eye, b[1], view);
+    canvas.drawLine(eye, b[3], view);
+    // 각도 표시
+    final tp = TextPainter(
+        text: const TextSpan(text: '45°+', style: TextStyle(color: Color(0xFF15803D), fontSize: 14, fontWeight: FontWeight.w700)),
+        textDirection: TextDirection.ltr)
+      ..layout();
+    tp.paint(canvas, Offset(w * 0.34, h * 0.30));
+  }
+
+  @override
+  bool shouldRepaint(covariant _MountGuidePainter oldDelegate) => false;
 }

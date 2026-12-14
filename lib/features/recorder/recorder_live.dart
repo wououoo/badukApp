@@ -112,10 +112,12 @@ class RecorderLive {
       final on = '${cfg['photos']}' == '1';
       final fmt = '${cfg['fmt']}' == 'png' ? 'png' : 'jpg';
       final dir = (gameId == null || !on) ? null : (await RecorderUploader.gameDir(gameId)).path;
+      // 12-14: 늦게 확정된 돌 바로잡기 설정(서버 settings 'late' 묶음). 못 받았으면 빈 값 → 엔진 기본값
+      final late = RecAppConfig.instance.group('late');
       final r = await _w!.call({'op': 'start', 'rate': 2.0, 'dir': dir, 'fmt': fmt, 'q': n('quality', jpegQuality).clamp(50, 100),
-          'max': n('max_frames', 0), 'every': n('every', 1).clamp(1, 1000)});
+          'max': n('max_frames', 0), 'every': n('every', 1).clamp(1, 1000), 'late': late});
       RecLog.instance.add('live_engine', {'engine': 'dart', 'opencv': r['opencv'], 'model': _wModel, 'threads': threads, 'game': gameId,
-          'config': cfg, 'config_from': cfgFrom, 'save': dir != null, 'maxQueue': maxQueue});
+          'config': cfg, 'config_from': cfgFrom, 'save': dir != null, 'maxQueue': maxQueue, 'late': r['late']});
     } catch (e, st) {
       available = false;
       RecLog.instance.error('live_start', e, st);
@@ -175,6 +177,34 @@ class RecorderLive {
       available = false; // 엔진이 깨지면 이 촬영에서는 끈다(영상은 그대로 올라간다)
       RecLog.instance.add('live_error', {'error': '$e'});
     }).whenComplete(() => _inflight--);
+  }
+
+  /// 촬영 전 판 찾기를 폰 안에서(12-14, 서버 /api/rec/detect 와 같은 계산: rec_engine detectBoard = recorder.grid.locate 이식).
+  /// 미리보기의 밝기(Y) 면만 쓴다. 서버로 보내던 사진과 같게 긴 변 1280 넘으면 두 칸마다 한 화소.
+  /// 결과 지도(found/state/reason/corners/width/height/angle/cell/conf) + ms. 엔진을 못 띄우면 예외 → 부른 쪽이 서버로.
+  Future<Map<String, dynamic>> detectLocal(CameraImage f, Map<String, dynamic> opts) async {
+    if (f.planes.isEmpty) throw StateError('no plane');
+    final w = await _worker();
+    final p = f.planes.first;
+    final sw = Stopwatch()..start();
+    final r = await w.call({
+      'op': 'detect',
+      'w': f.width,
+      'h': f.height,
+      'ys': p.bytesPerRow,
+      'y': TransferableTypedData.fromList([p.bytes]),
+      'opts': opts,
+    });
+    return {...Map<String, dynamic>.from(r)..remove('id'), 'ms': sw.elapsedMilliseconds};
+  }
+
+  /// 사진으로 계가(12-14): 사진 파일(jpg/png 바이트) 한 장을 판 찾기 + 돌 판별 모델로 읽는다(rec_engine readPhoto).
+  /// 결과: found, conf, corners, board(361), unsure(칸 번호), prob, ms. 엔진을 못 띄우면 예외.
+  Future<Map<String, dynamic>> readPhotoBytes(Uint8List bytes, {double minConf = 0.7, int maxSide = 1920}) async {
+    final w = await _worker();
+    final sw = Stopwatch()..start();
+    final r = await w.call({'op': 'photo', 'img': TransferableTypedData.fromList([bytes]), 'min_conf': minConf, 'max_side': maxSide});
+    return {...Map<String, dynamic>.from(r)..remove('id'), 'ms': sw.elapsedMilliseconds};
   }
 
   /// 대국 끝: 남은 장을 다 읽힌 뒤 마지막 장 묶음을 닫는다(올리기 대기열에 들어간다). markFinished 전에 부른다.
@@ -252,7 +282,7 @@ class RecorderLive {
       final mo = await _models();
       final w = await _Worker.spawn(mo);
       final sw = Stopwatch()..start();
-      final r = await w.call({'op': 'selftest', 'imgs': imgs, 'ts': ts, 'rate': 2.0});
+      final r = await w.call({'op': 'selftest', 'imgs': imgs, 'ts': ts, 'rate': 2.0, 'late': RecAppConfig.instance.group('late')});
       w.close();
       RecLog.instance.add('selftest', {...Map<String, dynamic>.from(r)..remove('id'), 'model': mo.version, 'wall_ms': sw.elapsedMilliseconds, 'n': names.length});
       unawaited(RecLog.instance.snapshot('selftest_end'));
@@ -351,13 +381,13 @@ void _main(SendPort out) {
           ((m['paths'] as Map?) ?? {}).forEach((k, v) => Nn.register(k as String, data: File(v as String).readAsBytesSync()));
           out.send({'id': id});
         case 'start':
-          lv = Live(rate: (m['rate'] as num).toDouble());
+          lv = Live(rate: (m['rate'] as num).toDouble(), settings: (m['late'] as Map?) ?? const {});
           frames = 0;
           msSum = 0;
           Prof.take();
           save?.close();
           save = m['dir'] == null ? null : _Frames(m['dir'] as String, m['fmt'] as String, m['q'] as int, m['max'] as int, m['every'] as int);
-          out.send({'id': id, 'opencv': cv.openCvVersion()});
+          out.send({'id': id, 'opencv': cv.openCvVersion(), 'late': {...lateCfg}});
         case 'feed':
           final sw = Stopwatch()..start();
           var f = _bgr(m);
@@ -398,6 +428,38 @@ void _main(SendPort out) {
           frames++;
           msSum += ms;
           out.send({'id': id, 'moves': l.movesCount, 'ms': ms, 'bundle': closed});
+        case 'detect':
+          final w = m['w'] as int, h = m['h'] as int, ys = m['ys'] as int;
+          final y = (m['y'] as TransferableTypedData).materialize().asUint8List();
+          final k = (w > 1280 || h > 1280) ? 2 : 1;
+          final ow = w ~/ k, oh = h ~/ k;
+          final g = Uint8List(ow * oh);
+          for (var r = 0; r < oh; r++) {
+            final row = r * k * ys;
+            for (var c = 0; c < ow; c++) {
+              final i = row + c * k;
+              g[r * ow + c] = i < y.length ? y[i] : 0;
+            }
+          }
+          final gm = matU8(oh, ow, 1, g);
+          final bgr = cv.cvtColor(gm, cv.COLOR_GRAY2BGR);
+          gm.dispose();
+          final o = (m['opts'] as Map?) ?? const {};
+          double d(String key, double v) => double.tryParse('${o[key] ?? ''}') ?? v;
+          final res = detectBoard(bgr,
+              minAngle: d('min_angle', 45), minCell: d('min_cell', 28), warnAngle: d('warn_angle', 40),
+              warnCell: d('warn_cell', 22), darkMean: d('dark_mean', 45));
+          bgr.dispose();
+          out.send({'id': id, ...res});
+        case 'photo':
+          final img = cv.imdecode((m['img'] as TransferableTypedData).materialize().asUint8List(), cv.IMREAD_COLOR);
+          if (img.isEmpty) {
+            out.send({'id': id, 'found': false, 'bad_image': true});
+          } else {
+            final res = readPhoto(img, minConf: (m['min_conf'] as num).toDouble(), maxSide: m['max_side'] as int);
+            img.dispose();
+            out.send({'id': id, ...res});
+          }
         case 'end':
           final sv = save;
           save = null;
@@ -412,7 +474,7 @@ void _main(SendPort out) {
         case 'selftest':
           final imgs = m['imgs'] as List;
           final ts = (m['ts'] as List).cast<double>();
-          final live = Live(rate: (m['rate'] as num).toDouble());
+          final live = Live(rate: (m['rate'] as num).toDouble(), settings: (m['late'] as Map?) ?? const {});
           Prof.take();
           final per = <int>[];
           int? sum0;
