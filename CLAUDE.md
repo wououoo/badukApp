@@ -215,7 +215,11 @@ bash build_release.sh
 ### 플랫폼 태그 (브랜치 분리 안 함)
 - 구글 플레이에 올린 커밋: `android-<버전>` (예 `android-1.1.2+91`). 윈도우에서 빌드·업로드 후 커밋하고 태그.
 - 앱스토어에 올린 커밋: `ios-<버전>` — 맥북에서 단다.
-- 맥북 iOS 배포 순서: `git pull` → iOS 빌드·업로드 → `git tag -a ios-<버전> -m "ios 스토어 배포"` → `git push origin ios-<버전>`
+- **버전은 플랫폼마다 따로 간다.** `pubspec.yaml` 의 `version` 은 안드로이드(구글 플레이) 번호다(예 `1.1.2+91`). iOS 는 App Store 에 이미 1.3.x 가 나가 있어 그보다 낮은 번호로는 올릴 수 없으므로, pubspec 은 건드리지 않고 빌드할 때 지정한다:
+  `flutter build ipa --release --build-name=<iOS 버전> --build-number=<iOS 빌드번호> --export-options-plist=ios/ExportOptions.plist`
+  - 지난 iOS 번호는 `git tag -l 'ios-*'` 로 확인하고 그보다 올린다. (2026-12 기준 iOS: 1.3.6+27 출시, 1.3.7+28 준비)
+- 맥북 iOS 배포 순서: `git pull` → `ios/katago/build_katago_ios.sh EIGEN`(카타고를 고쳤거나 그 맥에서 처음일 때) → `cd ios && pod install` → 위 명령으로 빌드·업로드 → `git tag -a ios-<iOS 버전> -m "ios 스토어 배포"` → `git push origin ios-<iOS 버전>`
+- iOS 출시 전 확인: 구형 iOS(15·16)에서 켜지는지. iOS 에 없는 함수가 섞이면 켜자마자 죽는다(1.3.6 `quick_exit` 사고). 맥북에서 iOS 16.4 시뮬레이터로 확인할 수 있다.
 - 이미 있는 태그는 옮기지 않는다. 두 플랫폼 차이 확인: `git diff android-<버전> ios-<버전>`
 - 맥북에서 코드를 고쳤으면 커밋·push 하고, 윈도우는 작업 전에 `git pull`.
 - `api_constants.dart` 의 baseUrl 을 개발용(localhost)으로 바꾼 채 커밋하지 않는다.
