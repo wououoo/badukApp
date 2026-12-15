@@ -200,3 +200,21 @@ bash build_release.sh
 3. [ ] Git Bash에서 `bash build_release.sh` 실행
 4. [ ] 빌드 성공 확인 후 Play Console에 AAB 업로드
 5. [ ] `pubspec.yaml` + `api_constants.dart` 변경분 commit & push
+
+## 저장소·배포 구분 정책 (2026-12-15)
+
+### 폴더 두 개
+- **윈도우 작업 폴더** `D:\git\baduk\baduk_app`: 실제 개발·안드로이드 빌드. git 아님.
+- **git 저장소** `D:\git\baduk\badukApp` = GitHub `wououoo/badukApp` (`main` 브랜치 하나). 맥북은 이것을 clone/pull 해서 iOS 빌드.
+- 윈도우에서는 `bash sync_git.sh android [--push]` 로 작업 폴더 → 저장소 복사·커밋·태그. 손으로 복붙하지 않는다.
+
+### 기록기 엔진(rec_engine)
+- 원본은 윈도우 `D:\git\record-lab\dart_engine`(git 아님). 저장소에는 **사본** `packages/rec_engine` 으로 들어 있고 pubspec 경로는 상대경로(`packages/rec_engine`).
+- 맥북에서 엔진을 고치지 않는다(다음 윈도우 동기화 때 덮어써짐). 엔진 수정은 윈도우 원본에서.
+
+### 플랫폼 태그 (브랜치 분리 안 함)
+- 구글 플레이에 올린 커밋: `android-<버전>` (예 `android-1.1.2+91`) — 윈도우 sync_git.sh 가 단다.
+- 앱스토어에 올린 커밋: `ios-<버전>` — 맥북에서 직접 단다.
+- 맥북 iOS 배포 순서: `git pull` → (버전은 pubspec 그대로, 안드로이드와 같은 번호) → iOS 빌드·업로드 → `git tag -a ios-<버전> -m "ios 스토어 배포"` → `git push origin ios-<버전>`
+- 이미 있는 태그는 옮기지 않는다. 두 플랫폼 차이 확인: `git diff android-<버전> ios-<버전>`
+- 맥북에서 코드를 고쳤다면 커밋·push 하고 윈도우 쪽에 알린다(윈도우 작업 폴더가 원본이라, 알리지 않으면 다음 동기화 때 사라진다).
