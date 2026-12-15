@@ -46,3 +46,6 @@ app.*.map.json
 android/key.properties
 android/app/upload-keystore.jks
 *.jks
+
+# Claude Code 개인 설정(기기마다 다름)
+.claude/settings.local.json
