@@ -970,8 +970,8 @@ packages:
   native_toolchain_cmake:
     dependency: "direct overridden"
     description:
-      path: "D:/git/record-lab/dart_engine/third_party/native_toolchain_cmake"
-      relative: false
+      path: "packages/rec_engine/third_party/native_toolchain_cmake"
+      relative: true
     source: path
     version: "0.3.3"
   nm:
@@ -1121,8 +1121,8 @@ packages:
   rec_engine:
     dependency: "direct main"
     description:
-      path: "D:/git/record-lab/dart_engine"
-      relative: false
+      path: "packages/rec_engine"
+      relative: true
     source: path
     version: "0.0.0"
   riverpod:
