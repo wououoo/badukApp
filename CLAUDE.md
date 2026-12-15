@@ -220,6 +220,13 @@ bash build_release.sh
   - 지난 iOS 번호는 `git tag -l 'ios-*'` 로 확인하고 그보다 올린다. (2026-12 기준 iOS: 1.3.6+27 출시, 1.3.7+28 준비)
 - 맥북 iOS 배포 순서: `git pull` → `ios/katago/build_katago_ios.sh EIGEN`(카타고를 고쳤거나 그 맥에서 처음일 때) → `cd ios && pod install` → 위 명령으로 빌드·업로드 → `git tag -a ios-<iOS 버전> -m "ios 스토어 배포"` → `git push origin ios-<iOS 버전>`
 - iOS 출시 전 확인: 구형 iOS(15·16)에서 켜지는지. iOS 에 없는 함수가 섞이면 켜자마자 죽는다(1.3.6 `quick_exit` 사고). 맥북에서 iOS 16.4 시뮬레이터로 확인할 수 있다.
+
+### 플랫폼마다 다른 코드
+- 안드로이드·iOS 차이는 브랜치나 복사본으로 나누지 않고 코드 안에서 나눈다: `isIOS`(`lib/features/auth/screens/platform_helper.dart`), `Platform.isAndroid`, 또는 `android/`·`ios/` 폴더.
+  - 예: Apple 로그인 버튼은 iOS 에서만 보임(`login_screen.dart`), Apple 로그인 사용자는 문자 인증(`identity_verification_screen.dart` 의 `isAppleUser`), 방해금지 모드는 안드로이드만(`recorder_dnd.dart`).
+- 공통 로그인 코드(`auth_provider.dart`, `auth_service.dart`, `login_screen.dart`, `identity_verification_screen.dart`, `apple_sign_in_helper.dart`)는 Apple 로그인도 쓴다. 윈도우에서 고치면 맥북에서 Apple 로그인을 확인한다.
+- iOS 에서 아직 낼 수 없는 기능은 서버 설정이나 `isIOS` 로 꺼 둔다(브랜치를 나누지 않는다).
+- 커밋은 기능 하나에 하나, 메시지에 내용을 쓴다("1" 금지). 일부만 iOS 로 내야 할 때 `ios-<버전>` 태그에서 브랜치를 따서 골라 체리픽할 수 있게.
 - 이미 있는 태그는 옮기지 않는다. 두 플랫폼 차이 확인: `git diff android-<버전> ios-<버전>`
 - 맥북에서 코드를 고쳤으면 커밋·push 하고, 윈도우는 작업 전에 `git pull`.
 - `api_constants.dart` 의 baseUrl 을 개발용(localhost)으로 바꾼 채 커밋하지 않는다.
