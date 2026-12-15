@@ -14,8 +14,9 @@ Pod::Spec.new do |s|
   s.libraries        = 'c++'
   # Dart 쪽은 DynamicLibrary.process() 로 kg_* 를 찾는다 → 아무도 부르지 않는 심볼이 링크 때 버려지지 않게 통째로 넣고,
   # 릴리스 strip 때 전역 심볼이 지워지지 않게 한다.
+  # -force_load 만으로는 dead code stripping 이 kg_* 를 지운다 → -u 로 꼭 남길 심볼을 지정한다.
   s.user_target_xcconfig = {
-    'OTHER_LDFLAGS' => '$(inherited) -force_load "${PODS_ROOT}/../katago/KataGoFFI.xcframework/ios-arm64/libkatago_ffi.a"',
+    'OTHER_LDFLAGS' => '$(inherited) -force_load "${PODS_ROOT}/../katago/KataGoFFI.xcframework/ios-arm64/libkatago_ffi.a" -Wl,-u,_kg_start -Wl,-u,_kg_send -Wl,-u,_kg_close_input -Wl,-u,_kg_running -Wl,-u,_kg_wait -Wl,-u,_kg_free -Wl,-u,_kg_backend -Wl,-u,_kg_version',
     'STRIP_STYLE' => 'non-global',
   }
 end

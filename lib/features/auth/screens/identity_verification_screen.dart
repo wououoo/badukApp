@@ -39,7 +39,7 @@ class _IdentityVerificationScreenState
     ref.listen<AuthState>(authProvider, (previous, next) {
       if (next.errorMessage != null && next.errorMessage!.isNotEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(next.errorMessage!), backgroundColor: Colors.red),
+          SnackBar(content: Text(next.errorMessage!), backgroundColor: AppColors.error),
         );
         ref.read(authProvider.notifier).clearError();
       }

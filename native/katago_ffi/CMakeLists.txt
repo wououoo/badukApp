@@ -216,6 +216,8 @@ elseif(APPLE)
   # iOS: 정적 라이브러리. 심볼은 앱 실행 파일 안에서 DynamicLibrary.process() 로 찾는다(링크 때 -force_load 필요)
   target_compile_options(${KG_NAME} PRIVATE -O3)
   target_link_libraries(${KG_NAME} PRIVATE kgz)
+  # quick_exit 는 옛 iOS(16.5 확인)의 libSystem 에 없어 앱이 켜지자마자 dyld 오류로 죽는다(1.3.6) → _Exit 로 바꾼다
+  target_compile_definitions(${KG_NAME} PRIVATE quick_exit=_Exit)
 elseif(MSVC)
   target_compile_options(${KG_NAME} PRIVATE /O2 /bigobj /EHsc /wd4996 /wd4267 /wd4244)
   target_compile_definitions(${KG_NAME} PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS BYTE_ORDER=1234 LITTLE_ENDIAN=1234 BIG_ENDIAN=4321)

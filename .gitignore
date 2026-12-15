@@ -49,3 +49,6 @@ android/app/upload-keystore.jks
 
 # Claude Code 개인 설정(기기마다 다름)
 .claude/settings.local.json
+
+# 카타고 iOS 빌드 결과물(ios/katago/build_katago_ios.sh 로 각 맥에서 만든다)
+/ios/katago/KataGoFFI.xcframework/

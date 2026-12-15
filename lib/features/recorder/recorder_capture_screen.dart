@@ -248,7 +248,7 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
           m?.showSnackBar(SnackBar(
             duration: const Duration(seconds: 5),
             content: Text(RecAppConfig.instance.text('camera_denied',
-                '대국을 찍으려면 카메라 권한이 필요해요. 휴대폰 설정 → 애플리케이션 → 바둑패스 → 권한에서 카메라를 허용해 주세요.')),
+                Platform.isIOS ? '대국을 찍으려면 카메라 권한이 필요해요. 아이폰 설정 → 바둑패스에서 카메라를 켜 주세요.' : '대국을 찍으려면 카메라 권한이 필요해요. 휴대폰 설정 → 애플리케이션 → 바둑패스 → 권한에서 카메라를 허용해 주세요.')),
           ));
         }
         return;
@@ -316,7 +316,7 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             const Icon(Icons.no_photography_outlined, color: Colors.white70, size: 48),
             const SizedBox(height: 12),
-            Text(RecAppConfig.instance.text('camera_denied', '대국을 찍으려면 카메라 권한이 필요해요.\n다시 물어보지 않으면 휴대폰 설정 → 애플리케이션 → 바둑패스 → 권한 → 카메라를 허용해 주세요.'),
+            Text(RecAppConfig.instance.text('camera_denied', Platform.isIOS ? '대국을 찍으려면 카메라 권한이 필요해요.\n아이폰 설정 → 바둑패스에서 카메라를 켜 주세요.' : '대국을 찍으려면 카메라 권한이 필요해요.\n다시 물어보지 않으면 휴대폰 설정 → 애플리케이션 → 바둑패스 → 권한 → 카메라를 허용해 주세요.'),
                 textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.5)),
             const SizedBox(height: 16),
             Row(mainAxisSize: MainAxisSize.min, children: [

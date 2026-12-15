@@ -59,6 +59,9 @@ echo "합치는 라이브러리:"; echo "$LIBS"
 libtool -static -o "$OUT/libkatago_ffi.a" $LIBS
 cp "$FFI/katago_ffi.h" "$OUT/include/"
 
+# 옛 iOS 에 없는 함수가 섞이면 앱이 켜지자마자 죽는다(1.3.6 quick_exit)
+if nm -u "$OUT/libkatago_ffi.a" 2>/dev/null | grep -qE "_(at_)?quick_exit$"; then echo "오류: quick_exit 가 남아 있음"; exit 1; fi
+
 rm -rf "$HERE/KataGoFFI.xcframework"
 xcodebuild -create-xcframework -library "$OUT/libkatago_ffi.a" -headers "$OUT/include" \
   -output "$HERE/KataGoFFI.xcframework"

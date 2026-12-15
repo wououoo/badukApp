@@ -46,7 +46,7 @@
 		<key>UIApplicationSupportsIndirectInputEvents</key>
 		<true/>
 		<!-- 네이버 지도 API 키 -->
-		<key>NMFClientId</key>
+		<key>NMFNcpKeyId</key>
 		<string>dg6cq3krn3</string>
 		<!-- 카카오 로그인 URL 스킴 -->
 		<key>CFBundleURLTypes</key>
@@ -93,8 +93,6 @@
 		<key>NSMicrophoneUsageDescription</key>
 		<string>대국 촬영은 소리를 녹음하지 않습니다. 영상 녹화 기능을 위해 권한 문구만 등록되어 있습니다.</string>
 		<!-- geolocator(주변 기원 찾기) -->
-		<key>NSLocationWhenInUseUsageDescription</key>
-		<string>가까운 기원·대회장을 찾기 위해 현재 위치를 사용합니다.</string>
 		<!-- 기록기 판 기록 올리기는 앞에서만 한다(백그라운드 모드 없음). 끊기면 다음 실행 때 이어서 올린다 -->
 		<key>ITSAppUsesNonExemptEncryption</key>
 		<false/>
