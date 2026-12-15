@@ -33,6 +33,9 @@ fi
 echo "[OK] swissbaduk.org 확인됨"
 echo ""
 
+# 2-1. 기록기 엔진 원본 → packages/rec_engine (빌드에 쓴 엔진이 커밋에 남게)
+bash tool/sync_engine.sh
+
 # 3. 버전코드 자동 +1
 CURRENT_VERSION=$(grep "^version:" pubspec.yaml | head -1)
 BUILD_NUM=$(echo "$CURRENT_VERSION" | grep -o '+[0-9]*' | tr -d '+')
@@ -57,6 +60,8 @@ sed -i '/^\/\/ \[마지막 릴리즈/d' "$API_FILE"
 echo "// [마지막 릴리즈] $VERSION_STR ($BUILD_DATE)" >> "$API_FILE"
 
 echo ""
+echo ""
+echo "[git] 배포 후: git add -A && git commit -m \"android 배포 $VERSION_STR\" && git tag -a android-$VERSION_STR -m \"android 스토어 배포\" && git push origin main android-$VERSION_STR"
 echo "========================================="
 echo "  빌드 완료!"
 echo "  파일: build/app/outputs/bundle/release/app-release.aab"

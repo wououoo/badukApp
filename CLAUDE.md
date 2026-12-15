@@ -201,20 +201,21 @@ bash build_release.sh
 4. [ ] 빌드 성공 확인 후 Play Console에 AAB 업로드
 5. [ ] `pubspec.yaml` + `api_constants.dart` 변경분 commit & push
 
-## 저장소·배포 구분 정책 (2026-12-15)
+## 저장소·배포 구분 정책 (2026-12-15 통합)
 
-### 폴더 두 개
-- **윈도우 작업 폴더** `D:\git\baduk\baduk_app`: 실제 개발·안드로이드 빌드. git 아님.
-- **git 저장소** `D:\git\baduk\badukApp` = GitHub `wououoo/badukApp` (`main` 브랜치 하나). 맥북은 이것을 clone/pull 해서 iOS 빌드.
-- 윈도우에서는 `bash sync_git.sh android [--push]` 로 작업 폴더 → 저장소 복사·커밋·태그. 손으로 복붙하지 않는다.
+### 저장소 하나
+- 윈도우 `D:\git\baduk\baduk_app` 이 곧 git 저장소 = GitHub `wououoo/badukApp` (`main` 브랜치 하나). 맥북은 같은 GitHub 저장소를 pull 해서 iOS 빌드.
+- 예전 복붙용 사본 `D:\git\baduk\badukApp` 은 더 쓰지 않는다(`badukApp_old` 로 보관 후 삭제 예정). `sync_git.sh` 도 없어졌다.
 
 ### 기록기 엔진(rec_engine)
-- 원본은 윈도우 `D:\git\record-lab\dart_engine`(git 아님). 저장소에는 **사본** `packages/rec_engine` 으로 들어 있고 pubspec 경로는 상대경로(`packages/rec_engine`).
-- 맥북에서 엔진을 고치지 않는다(다음 윈도우 동기화 때 덮어써짐). 엔진 수정은 윈도우 원본에서.
+- 원본은 윈도우 `D:\git\record-lab\dart_engine`(git 아님). 앱은 저장소 안 **사본** `packages/rec_engine` 을 쓴다(pubspec 상대경로, 맥북도 같음).
+- 엔진 원본을 고친 뒤 앱에 반영하려면 윈도우에서 `bash tool/sync_engine.sh`. `build_release.sh` 는 빌드 전에 자동으로 돌린다 → 커밋에 빌드한 엔진이 남는다.
+- `packages/rec_engine` 을 직접 고치지 않는다(다음 sync 때 덮어써짐). 맥북에서도 엔진은 고치지 않는다.
 
 ### 플랫폼 태그 (브랜치 분리 안 함)
-- 구글 플레이에 올린 커밋: `android-<버전>` (예 `android-1.1.2+91`) — 윈도우 sync_git.sh 가 단다.
-- 앱스토어에 올린 커밋: `ios-<버전>` — 맥북에서 직접 단다.
-- 맥북 iOS 배포 순서: `git pull` → (버전은 pubspec 그대로, 안드로이드와 같은 번호) → iOS 빌드·업로드 → `git tag -a ios-<버전> -m "ios 스토어 배포"` → `git push origin ios-<버전>`
+- 구글 플레이에 올린 커밋: `android-<버전>` (예 `android-1.1.2+91`). 윈도우에서 빌드·업로드 후 커밋하고 태그.
+- 앱스토어에 올린 커밋: `ios-<버전>` — 맥북에서 단다.
+- 맥북 iOS 배포 순서: `git pull` → iOS 빌드·업로드 → `git tag -a ios-<버전> -m "ios 스토어 배포"` → `git push origin ios-<버전>`
 - 이미 있는 태그는 옮기지 않는다. 두 플랫폼 차이 확인: `git diff android-<버전> ios-<버전>`
-- 맥북에서 코드를 고쳤다면 커밋·push 하고 윈도우 쪽에 알린다(윈도우 작업 폴더가 원본이라, 알리지 않으면 다음 동기화 때 사라진다).
+- 맥북에서 코드를 고쳤으면 커밋·push 하고, 윈도우는 작업 전에 `git pull`.
+- `api_constants.dart` 의 baseUrl 을 개발용(localhost)으로 바꾼 채 커밋하지 않는다.
