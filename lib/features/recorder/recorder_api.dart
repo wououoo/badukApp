@@ -173,6 +173,9 @@ class RecorderApi {
     me().catchError((_) => RecorderMe(id: 0, name: '', allowed: allowed.value));
   }
 
+  /// 마지막 newGame 응답의 upload 묶음(mode full/light/none, why, light_*, wifi_only)
+  Map<String, dynamic>? lastUpload;
+
   Future<String> newGame(
       {String? black, String? white, String? device, int? tourId, int? round, int? table, bool byDevice = false}) async {
     final Response<dynamic> r;
@@ -194,6 +197,9 @@ class RecorderApi {
       rethrow;
     }
     lastJoinCode = r.data['join_code'] as String?;
+    // 12-15 이 판의 영상·사진 올리기 설정(서버가 대회 덮어쓰기까지 계산). 옛 서버면 null → 앱 설정 upload 묶음
+    final up = r.data['upload'];
+    lastUpload = up is Map ? Map<String, dynamic>.from(up) : null;
     if (byDevice) await _devGameAdd(r.data['id'] as String);
     return r.data['id'] as String;
   }
@@ -355,6 +361,22 @@ class RecorderApi {
           Headers.contentLengthHeader: len,
         }));
     final d = await _call('POST', '/rec/games/$gameId/frames/$seq/done');
+    return d.data['ok'] == true;
+  }
+
+  /// light 모드 애매한 장면 사진 한 장(jpg)을 S3 에 올리고 서버에 알린다(12-15).
+  Future<bool> uploadShot(String gameId, int seq, File file, {double? t, String? why}) async {
+    final r = await _call('POST', '/rec/games/$gameId/shots', data: {'seq': seq, 't': t, 'why': why});
+    final url = r.data['url'] as String;
+    final type = r.data['contentType'] as String;
+    final len = await file.length();
+    await _s3.put(url,
+        data: file.openRead(),
+        options: Options(headers: {
+          Headers.contentTypeHeader: type,
+          Headers.contentLengthHeader: len,
+        }));
+    final d = await _call('POST', '/rec/games/$gameId/shots/$seq/done');
     return d.data['ok'] == true;
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -16,7 +17,9 @@ import 'katago_models.dart';
 /// 모델(b6c96·b10c128·b18c384) × 백엔드(eigen=CPU, opencl=GPU) 마다:
 ///   엔진을 띄우고(ready_ms) → 국면 3개(빈 판·30수·100수)를 정해진 visits 로 읽고
 ///   visits/초, 첫 결과까지 시간, 메모리(pss·native), 발열(thermal·배터리 온도)을 적는다.
-/// 측정 중 앱이 죽으면 다음 실행 때 katago_bench_crash 를 남기고 다시 돌리지 않는다.
+/// 측정 중 앱이 죽으면 다음 실행 때 다시 돌리지 않고 한 줄 남긴다(12-15 구분):
+///   katago_bench_crash  = 엔진이 도는 중, 앱이 앞에 있을 때 꺼짐(진짜 충돌 의심)
+///   katago_bench_killed = 쉬는 시간에 꺼졌거나 앱이 뒤로 간 뒤 꺼짐(사용자 종료·시스템 정리)
 class KataGoBench {
   KataGoBench._();
   static final instance = KataGoBench._();
@@ -31,6 +34,28 @@ class KataGoBench {
   /// 모델이 없어 못 쟀다: 이번 실행은 끝, 다음 앱 실행 때 다시(done 안 남김·재예약 안 함, 12-13 test31 반복 abort)
   bool _noModel = false;
   KataGoEngine? _cur;
+
+  /// 지금 표시(모델/백엔드[/rest]) — 앱이 뒤로 가면 '|bg' 를 붙여 다시 쓴다
+  File? _running;
+  String _mark = 'start';
+  bool _bg = false;
+  AppLifecycleListener? _life;
+
+  Future<void> _write(String m) async {
+    _mark = m;
+    final f = _running;
+    if (f == null) return;
+    try {
+      await f.writeAsString(_bg ? '$m|bg' : m, flush: true);
+    } catch (_) {}
+  }
+
+  void _onLife(AppLifecycleState st) {
+    final bg = st != AppLifecycleState.resumed;
+    if (bg == _bg) return;
+    _bg = bg;
+    unawaited(_write(_mark));
+  }
 
   /// 메모리 조건(MB, ActivityManager availMem). b18 은 모델만 98MB 에 엔진이 수백 MB 를 더 쓴다.
   static const _minFreeMb = 700;
@@ -97,14 +122,27 @@ class KataGoBench {
       if (await done.exists()) return false;
       if (await running.exists()) {
         // 지난번 측정 중에 앱이 죽었다(네이티브 충돌 등) — 다시 돌리지 않는다
-        RecLog.instance.add('katago_bench_crash', {'app': app, 'last': await running.readAsString()});
+        final raw = await running.readAsString();
+        final bg = raw.endsWith('|bg');
+        final last = bg ? raw.substring(0, raw.length - 3) : raw;
+        final rest = last.endsWith('/rest') || last == 'start';
+        // 엔진이 돌던 중 + 앱이 앞에 있었을 때만 충돌로 본다
+        RecLog.instance.add(!bg && !rest ? 'katago_bench_crash' : 'katago_bench_killed',
+            {'app': app, 'last': last, 'phase': rest ? 'rest' : 'engine', 'bg': bg});
         await running.rename(done.path);
         unawaited(RecLog.instance.flush());
         return false;
       }
-      await running.writeAsString('start', flush: true);
+      _running = running;
+      _bg = false;
+      _life ??= AppLifecycleListener(onStateChange: _onLife);
+      await _write('start');
       _noModel = false;
-      await _run(dir, running, app);
+      try {
+        await _run(dir, running, app);
+      } finally {
+        _running = null;
+      }
       if (_noModel) {
         await running.delete();
         RecLog.instance.add('katago_bench_skip', {'why': 'no_model', 'retry': 'next_launch'});
@@ -168,8 +206,9 @@ class KataGoBench {
           RecLog.instance.add('katago_bench_skip', {'backend': b, 'model': m.key, 'reason': why});
           continue;
         }
-        await running.writeAsString('${m.key}/$b', flush: true);
+        await _write('${m.key}/$b');
         final ok = await _one(dir, m.key, path, b, m.value);
+        await _write('${m.key}/$b/rest');
         // 다음 측정 전에 잠깐 식힌다(발열이 다음 숫자에 덜 섞이게)
         await Future.delayed(const Duration(seconds: 10));
         if (_abort) break outer;

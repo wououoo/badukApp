@@ -18,6 +18,7 @@ import 'rec_app_config.dart';
 import 'rec_models.dart';
 import 'recorder_busy.dart';
 import 'recorder_dnd.dart';
+import 'recorder_exposure.dart';
 import 'recorder_api.dart';
 import 'recorder_live.dart';
 import 'recorder_log.dart';
@@ -62,11 +63,13 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
   int _liveSentMoves = -1; // 서버에 마지막으로 보낸 실시간 기보의 수 수
   DateTime _liveSentAt = DateTime(2000);
   DateTime? _chunkStarted;
+  UploadPlan _plan = UploadPlan.full;
   Timer? _tick;
   Timer? _beat; // 대회: 폰 상태(배터리·충전·온도)를 운영자에게
 
   // 촬영 전 판 찾기
   BoardCheck? _check;
+  RecExposure? _expo; // 판 기준 노출 자동 조절(12-15)
   CameraImage? _lastFrame;
   bool _detecting = false;
   bool _streaming = false;
@@ -265,6 +268,7 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
         await c.setZoomLevel(1.0);
       } catch (_) {}
       setState(() => _cam = c);
+      _expo = RecExposure(c);
       final pv = c.value.previewSize;
       RecLog.instance.add('camera_ok', {'preview': pv == null ? null : '${pv.width.round()}x${pv.height.round()}', 'recording': _recording});
       if (_recording) {
@@ -403,6 +407,7 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
         RecLog.instance.add('detect', {'state': r.state, 'reason': r.reason, 'source': r.source, 'ms': ms, 'angle': r.angle,
           'cell': r.cell, 'tries': _tries});
       }
+      if (r.state == 'ok' && !_recording) await _expo?.onBoard(f, r);
       if (mounted && !_recording) setState(() => _check = r);
     } catch (e) {
       RecLog.instance.error('detect', e);
@@ -445,6 +450,13 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
     } catch (_) {}
     RecLog.instance.add('chunk', {'game': _gameId, 'seq': seq, 'secs': secs, 'bytes': bytes});
     unawaited(RecLog.instance.snapshot('chunk $seq'));
+    // 12-15 light·none: 영상은 올리지 않는다 → 폰 임시 파일을 바로 지운다(저장공간)
+    if (_plan.mode != 'full') {
+      try {
+        await File(f.path).delete();
+      } catch (_) {}
+      return;
+    }
     await RecorderUploader.instance.addChunk(_gameId!, seq, f.path);
   }
 
@@ -506,18 +518,28 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
         byDevice: tour?['device_mode'] == true,
       );
       if (tour != null) _startBeat(id);
+      // 12-15 영상·사진 올리기 모드: 서버가 판마다 정해 준 값(대회 덮어쓰기 포함). 옛 서버면 앱 설정 upload 묶음, 그것도 없으면 full
+      final up = RecorderApi.instance.lastUpload;
+      final cfgUp = RecAppConfig.instance.group('upload');
+      _plan = up != null
+          ? UploadPlan.from(up, 'server')
+          : cfgUp.isNotEmpty
+              ? UploadPlan.from(cfgUp, 'app_config')
+              : UploadPlan.full;
+      await RecorderUploader.setPlan(id, _plan);
+      RecLog.instance.add('upload_mode', {'game': id, 'mode': _plan.mode, 'why': _plan.why, 'wifi_only': _plan.wifiOnly});
       _gameId = id;
       _seq = 0;
       _recording = true;
       _startedAt = DateTime.now();
       // 촬영 중 방해금지(서버 recorder.dnd). 권한 안내가 필요하면 첫 촬영 때 한 번만
       if (mounted) unawaited(RecDnd.on(context));
-      await RecorderLive.instance.start(gameId: id);
+      await RecorderLive.instance.start(gameId: id, upload: _plan);
       _liveSentMoves = -1;
       _started = true;
       RecLog.instance.add('start', {'game': id, 'force': force, 'detect': _check?.state, 'reason': _check?.reason, 'source': _check?.source,
         'angle': _check?.angle, 'cell': _check?.cell, 'tries': _tries, 'oks': _oks, 'why': _why, 'guide': _guideSeen,
-        'secs': DateTime.now().difference(_openedAt).inSeconds});
+        'secs': DateTime.now().difference(_openedAt).inSeconds, ...?_expo?.stats});
       unawaited(RecLog.instance.snapshot('start'));
       await _startChunk();
     } on TableBusy catch (e) {
@@ -546,13 +568,64 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
     unawaited(RecModels.instance.autoUpdate());
   }
 
+  /// 끝내기 창(12-15): 흑 승·백 승은 돌 색 큰 버튼, 계가는 넓은 한 줄, 계속 찍기는 아래 작게. 0 계가, 1 흑 불계, 2 백 불계, null 계속
+  Future<int?> _askFinish() {
+    Widget big(String label, String sub, Color bg, Color fg, int v, {BorderSide? side}) => Expanded(
+          child: SizedBox(
+            height: 96,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                  backgroundColor: bg, foregroundColor: fg, side: side,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+              onPressed: () => Navigator.of(context).pop(v),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(label, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 2),
+                Text(sub, style: TextStyle(fontSize: 13, color: fg.withValues(alpha: 0.75))),
+              ]),
+            ),
+          ),
+        );
+    return showDialog<int>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 22, 18, 8),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(_t('finish_title', '대국을 끝낼까요?'),
+                textAlign: TextAlign.center, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 18),
+            Row(children: [
+              big(_t('finish_black', '흑 승'), _t('finish_resign', '불계'), const Color(0xFF1B1B1B), Colors.white, 1),
+              const SizedBox(width: 10),
+              big(_t('finish_white', '백 승'), _t('finish_resign', '불계'), Colors.white, const Color(0xFF1B1B1B), 2,
+                  side: const BorderSide(color: Color(0xFF1B1B1B), width: 2)),
+            ]),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 56,
+              child: FilledButton.tonal(
+                style: FilledButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+                onPressed: () => Navigator.of(ctx).pop(0),
+                child: Text(_t('finish_count', '계가로 끝남 (집 세기)'),
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+              ),
+            ),
+            const SizedBox(height: 22),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(_t('finish_keep', '계속 찍기'), style: const TextStyle(fontSize: 14)),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   Future<void> _finish() async {
     // 어떻게 끝났나(12-13): 계가면 폰 AI 가 집을 세고, 불계면 바로 저장
-    final how = await showChoices(context,
-        title: '대국을 끝낼까요?',
-        message: '어떻게 끝났는지 골라 주세요. 촬영을 멈추고 기보 만들기를 시작합니다.',
-        choices: const ['계가로 끝남', '흑 불계승', '백 불계승'],
-        cancelText: '계속 찍기');
+    final how = await _askFinish();
     if (how == null) return;
     setState(() => _busy = true);
     _recording = false;
@@ -672,7 +745,9 @@ class _RecorderCaptureScreenState extends State<RecorderCaptureScreen> with Widg
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  chk == null ? _t('detect_searching', '바둑판을 찾는 중…') : chk.message,
+                  chk == null
+                      ? _t('detect_searching', '바둑판을 찾는 중…')
+                      : (_expo?.glare == true ? _t('exposure_glare', '조명이 판에 비쳐요. 폰 각도를 조금 바꿔 주세요') : chk.message),
                   style: TextStyle(color: _stateColor, fontSize: chk?.state == 'ok' ? 17 : 15, fontWeight: FontWeight.w700),
                 ),
               ),

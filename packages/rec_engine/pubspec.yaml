@@ -1,0 +1,25 @@
+name: rec_engine
+description: 기록기 엔진(record-lab recorder) Dart 이식 — 폰(안드로이드·아이폰) 스토어용. 순수 Dart + dartcv4.
+publish_to: none
+environment:
+  sdk: ^3.8.0
+dependencies:
+  # 2.3.x 는 meta 1.19 가 필요해 Flutter 3.41(meta 1.17 고정) 앱에 못 붙는다
+  dartcv4: 2.2.2
+dependency_overrides:
+  # PC 검증용 덧댐: 이 PC 의 VS2019 BuildTools 를 vswhere 가 못 찾는다(third_party 안 주석)
+  native_toolchain_cmake:
+    path: third_party/native_toolchain_cmake
+hooks:
+  user_defines:
+    dartcv4:
+      include_modules:
+        - core
+        - imgproc
+        - imgcodecs
+        - calib3d
+        - dnn
+        - features2d
+        - flann
+      windows:
+        generator: Ninja

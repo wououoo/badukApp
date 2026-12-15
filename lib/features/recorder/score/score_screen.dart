@@ -43,6 +43,8 @@ class _ScoreScreenState extends State<ScoreScreen> {
   List<double>? _own;
   Set<int> _dead = {};
   ScoreResult? _res;
+  double? _lead; // 카타고 형세(흑 기준 집). 결과 글자는 이것으로 보여 준다(12-14 사용자 결정)
+  bool _edited = false; // 사람이 죽은 돌을 고치면 직접 센 결과로 바꾼다
   bool _retakeAdvised = false;
   int? _capB, _capW;
 
@@ -93,6 +95,8 @@ class _ScoreScreenState extends State<ScoreScreen> {
       _phase = 'reading';
       _msg = null;
       _res = null;
+      _lead = null;
+      _edited = false;
       _own = null;
       _dead = {};
       _retakeAdvised = false;
@@ -133,7 +137,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
       _phase = 'result';
       _recalc();
     });
-    RecLog.instance.add('score_result', {'game': widget.gameId, 'ai': own != null, ..._res!.toJson()});
+    RecLog.instance.add('score_result', {'game': widget.gameId, 'ai': own != null, 'lead': _lead, ..._res!.toJson()});
   }
 
   /// 폰 카타고로 판 위 돌만 놓은 장면을 한 번 읽어 ownership 을 받는다. 못 하면 null(사람이 죽은 돌 표시)
@@ -154,12 +158,15 @@ class _ScoreScreenState extends State<ScoreScreen> {
       ];
       final k = widget.kifu;
       final next = (k != null && k.moves.isNotEmpty && k.moves.last.color == 1) ? 'W' : 'B';
+      // 12-14 프로 계가판 40판 실측: 판 위 돌만 + 한국 규칙은 따낸 돌을 몰라 승자 22/40.
+      // 기보 끝 판이 사진과 같으면 전체 수순 + 한국 규칙(39/40), 아니면 판 위 돌만 + 면적 규칙(36/40, 전부 2집 안)
+      final seq = k != null && k.moves.isNotEmpty && _sameAsKifu(board, k);
       final r = await e.analyze({
         'id': 'photo_score',
-        'initialStones': init,
-        'initialPlayer': next,
-        'moves': const [],
-        'rules': 'korean',
+        if (!seq) 'initialStones': init,
+        if (!seq) 'initialPlayer': next,
+        'moves': seq ? [for (final m in k.moves) [m.color == 1 ? 'B' : 'W', m.x < 0 ? 'pass' : PhoneAnalyzer.gtp(m.x, m.y)]] : const [],
+        'rules': seq ? 'korean' : 'chinese',
         'komi': _komi,
         'boardXSize': 19,
         'boardYSize': 19,
@@ -167,6 +174,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
         'includeOwnership': true,
         'includePolicy': false,
       });
+      _lead = r.scoreLead;
       final o = r.json['ownership'] as List?;
       if (o == null || o.length != 361) return null;
       return [for (final v in o) (v as num).toDouble()];
@@ -176,6 +184,26 @@ class _ScoreScreenState extends State<ScoreScreen> {
     } finally {
       if (e != null) await e.stop(timeout: const Duration(seconds: 15));
     }
+  }
+
+  /// 결과 글자: AI 형세를 0.5 단위로(덤 6.5면 무승부 없음). AI 없거나 사람이 고쳤으면 직접 센 결과
+  String _mainText(ScoreResult? res) {
+    final l = _lead;
+    if (l == null || _edited || '${_cfg['use_lead'] ?? '1'}' != '1') return res?.text ?? '';
+    final v = (l * 2).round() / 2;
+    if (v == 0) return '빅';
+    final n = v.abs();
+    return '${v > 0 ? '흑' : '백'} ${n == n.roundToDouble() ? n.toInt() : n}집 승';
+  }
+
+  /// 사진 판과 기보 끝 판이 거의 같은가(다른 칸 max_kifu_diff 이하)
+  bool _sameAsKifu(List<int> board, Kifu k) {
+    final p = k.position(k.moves.length);
+    var diff = 0;
+    for (var i = 0; i < 361; i++) {
+      if (p.board[i] != board[i]) diff++;
+    }
+    return diff <= _d('max_kifu_diff', 3);
   }
 
   bool get _korean => _capB != null && _capW != null;
@@ -205,6 +233,7 @@ class _ScoreScreenState extends State<ScoreScreen> {
       }
       _recalc();
     });
+    _edited = true;
     RecLog.instance.add('score_toggle', {'game': widget.gameId, 'at': at, 'n': g.length, 'dead': toDead, 'text': _res?.text});
   }
 
@@ -219,16 +248,19 @@ class _ScoreScreenState extends State<ScoreScreen> {
 
   Widget _pickButtons() => Padding(
         padding: const EdgeInsets.all(12),
-        child: Row(children: [
-          Expanded(
+        // 위아래로 쌓는다(12-15: 가로 두 칸이면 '앨범에서 고르기'의 '기'만 줄이 넘어감)
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SizedBox(
+            height: 52,
             child: FilledButton.icon(
                 style: appPrimaryButton(),
                 onPressed: () => _pick(ImageSource.camera),
                 icon: const Icon(Icons.photo_camera_outlined),
                 label: Text(_t('score_take', '사진 찍기'))),
           ),
-          const SizedBox(width: 8),
-          Expanded(
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 52,
             child: OutlinedButton.icon(
                 onPressed: () => _pick(ImageSource.gallery),
                 icon: const Icon(Icons.photo_library_outlined),
@@ -271,11 +303,11 @@ class _ScoreScreenState extends State<ScoreScreen> {
                   Text(_phase == 'reading' ? _t('score_reading', '판을 읽는 중…') : _t('score_ai', 'AI 가 죽은 돌과 집을 보는 중…'),
                       style: const TextStyle(color: Bl.mute)),
                 ])
-              : Text(res?.text ?? '',
+              : Text(_mainText(res),
                   style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: Bl.ink, fontFeatures: Bl.tnum)),
         ),
       ),
-      if (res != null && !busy)
+      if (res != null && !busy && _mainText(res) == res.text)
         Text('흑 ${_fmt(res.black)} · 백 ${_fmt(res.white)} · 덤 ${_fmt(res.komi)}',
             style: const TextStyle(fontSize: 12, color: Bl.mute, fontFeatures: Bl.tnum)),
       Expanded(

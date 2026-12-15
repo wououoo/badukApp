@@ -57,7 +57,8 @@ class RecorderLive {
   Future<_Models> _models() async {
     final p = await RecModels.instance.paths();
     if (p != null && models.every(p.containsKey)) {
-      return _Models(RecModels.instance.version.value ?? '?', paths: {for (final n in models) n: p[n]!});
+      // 12-15: 필수 둘 밖에 manifest 에 실려 온 모델(보조 모델 aux_v5br 등, 서버 settings vis_aux_model 이 이름으로 고른다)도 엔진에 등록
+      return _Models(RecModels.instance.version.value ?? '?', paths: Map<String, String>.of(p));
     }
     final m = <String, Uint8List>{};
     for (final n in models) {
@@ -80,7 +81,11 @@ class RecorderLive {
     return _w ??= await _Worker.spawn(m);
   }
 
-  Future<void> start({String? gameId}) async {
+  /// 이 판의 영상·사진 올리기 설정(12-15). full 이 아니면 장 묶음(.rfb)을 남기지 않는다
+  UploadPlan plan = UploadPlan.full;
+
+  Future<void> start({String? gameId, UploadPlan? upload}) async {
+    plan = upload ?? UploadPlan.full;
     moves = 0;
     dropped = 0;
     fed = 0;
@@ -111,13 +116,21 @@ class RecorderLive {
       int n(String k, int d) => int.tryParse('${cfg[k]}') ?? d;
       final on = '${cfg['photos']}' == '1';
       final fmt = '${cfg['fmt']}' == 'png' ? 'png' : 'jpg';
-      final dir = (gameId == null || !on) ? null : (await RecorderUploader.gameDir(gameId)).path;
+      final gdir = gameId == null ? null : (await RecorderUploader.gameDir(gameId)).path;
+      // 장 묶음은 full 모드에서만(light·none 은 영상·장면을 안 보냄, 12-15)
+      final dir = (gdir == null || !on || plan.mode != 'full') ? null : gdir;
+      // light: 후보 장면을 폰에 잠시 남겼다가 판 끝에 애매한 장면만 골라 s*.jpg 로 대기열에 넣는다
+      final light = (gdir == null || plan.mode != 'light')
+          ? null
+          : {'tmp': '$gdir/light_tmp', 'out': gdir, 'every': plan.everySec, 'side': plan.side, 'q': plan.quality,
+              'unknown': plan.unknown, 'max': plan.maxShots};
       // 12-14: 늦게 확정된 돌 바로잡기 설정(서버 settings 'late' 묶음). 못 받았으면 빈 값 → 엔진 기본값
-      final late = RecAppConfig.instance.group('late');
+      // 12-15 tf12: 판독 앞단 보정('vis' 묶음)도 같은 번들로 넘긴다(엔진 Live 가 late·vis 키를 각각 받는다)
+      final late = _engineSettings();
       final r = await _w!.call({'op': 'start', 'rate': 2.0, 'dir': dir, 'fmt': fmt, 'q': n('quality', jpegQuality).clamp(50, 100),
-          'max': n('max_frames', 0), 'every': n('every', 1).clamp(1, 1000), 'late': late});
+          'max': n('max_frames', 0), 'every': n('every', 1).clamp(1, 1000), 'late': late, 'light': light});
       RecLog.instance.add('live_engine', {'engine': 'dart', 'opencv': r['opencv'], 'model': _wModel, 'threads': threads, 'game': gameId,
-          'config': cfg, 'config_from': cfgFrom, 'save': dir != null, 'maxQueue': maxQueue, 'late': r['late']});
+          'config': cfg, 'config_from': cfgFrom, 'save': dir != null, 'maxQueue': maxQueue, 'late': r['late'], 'upload': plan.mode});
     } catch (e, st) {
       available = false;
       RecLog.instance.error('live_start', e, st);
@@ -213,6 +226,7 @@ class RecorderLive {
     try {
       final r = await _w!.call({'op': 'end'});
       RecLog.instance.add('frames_saved', {'frames': r['frames'], 'bundles': r['bundles'], 'bytes': r['bytes']});
+      if (r['light'] is Map) RecLog.instance.add('light_shots', Map<String, dynamic>.from(r['light'] as Map));
       RecorderUploader.instance.kick();
     } catch (e, st) {
       RecLog.instance.error('frames_end', e, st);
@@ -282,7 +296,7 @@ class RecorderLive {
       final mo = await _models();
       final w = await _Worker.spawn(mo);
       final sw = Stopwatch()..start();
-      final r = await w.call({'op': 'selftest', 'imgs': imgs, 'ts': ts, 'rate': 2.0, 'late': RecAppConfig.instance.group('late')});
+      final r = await w.call({'op': 'selftest', 'imgs': imgs, 'ts': ts, 'rate': 2.0, 'late': _engineSettings()});
       w.close();
       RecLog.instance.add('selftest', {...Map<String, dynamic>.from(r)..remove('id'), 'model': mo.version, 'wall_ms': sw.elapsedMilliseconds, 'n': names.length});
       unawaited(RecLog.instance.snapshot('selftest_end'));
@@ -293,6 +307,10 @@ class RecorderLive {
     }
   }
 }
+
+/// 엔진 설정 번들: 서버 settings 'late'(늦은 돌·tfill) + 'vis'(판독 앞단 보정) 묶음. 키가 겹치지 않는다
+Map<String, dynamic> _engineSettings() =>
+    {...RecAppConfig.instance.group('late'), ...RecAppConfig.instance.group('vis')};
 
 /// 엔진을 돌리는 isolate 하나. 요청은 차례로 처리한다.
 class _Worker {
@@ -369,6 +387,7 @@ void _main(SendPort out) {
   var frames = 0;
   var msSum = 0.0;
   _Frames? save;
+  _Light? light;
   inbox.listen((dynamic raw) {
     final m = raw as Map;
     final id = m['id'];
@@ -387,7 +406,9 @@ void _main(SendPort out) {
           Prof.take();
           save?.close();
           save = m['dir'] == null ? null : _Frames(m['dir'] as String, m['fmt'] as String, m['q'] as int, m['max'] as int, m['every'] as int);
-          out.send({'id': id, 'opencv': cv.openCvVersion(), 'late': {...lateCfg}});
+          light?.discard();
+          light = m['light'] == null ? null : _Light(Map<String, dynamic>.from(m['light'] as Map));
+          out.send({'id': id, 'opencv': cv.openCvVersion(), 'late': {...lateCfg, ...visCfg}});
         case 'feed':
           final sw = Stopwatch()..start();
           var f = _bgr(m);
@@ -412,6 +433,9 @@ void _main(SendPort out) {
           final l = lv ??= Live(rate: 2.0);
           l.feed(t, f);
           final ms = sw.elapsedMicroseconds / 1000.0;
+          try {
+            light?.feed(t, f, l);
+          } catch (_) {}
           var closed = false;
           if (sv != null && enc != null) {
             var sum = 0;
@@ -464,7 +488,18 @@ void _main(SendPort out) {
           final sv = save;
           save = null;
           sv?.close();
-          out.send({'id': id, 'frames': sv?.total ?? 0, 'bundles': sv?.bundles ?? 0, 'bytes': sv?.bytes ?? 0});
+          final lt = light;
+          light = null;
+          Map<String, Object?>? shots;
+          if (lt != null) {
+            try {
+              shots = lt.finish(lv);
+            } catch (e) {
+              shots = {'n': 0, 'bytes': 0, 'error': '$e'};
+              lt.discard();
+            }
+          }
+          out.send({'id': id, 'frames': sv?.total ?? 0, 'bundles': sv?.bundles ?? 0, 'bytes': sv?.bytes ?? 0, 'light': shots});
         case 'prof':
           out.send({'id': id, 'prof': Prof.take(), 'based': lv?.based});
         case 'sgf':
@@ -567,6 +602,134 @@ class _Frames {
     _n = 0;
     seq++;
     bundles++;
+  }
+}
+
+/// light 모드(12-15): 애매한 장면만 저화질 jpg 로 골라 남긴다.
+/// 촬영 중엔 every 초마다 한 장, 그리고 손에 가린 칸(모름)이 unknown 이상으로 늘 때·줄 때 한 장씩 tmp 에 잠시 남긴다.
+/// 판 끝에 고른다: ① 확인 필요·추정 수(check/guess)의 앞뒤 장면 ② 모름 칸이 많던 순간의 앞(직전 정기 장면)·뒤(줄어든 직후).
+/// 고른 것은 대국 폴더에 s00000.jpg… + shots.json(시각·까닭)으로 두고 나머지는 지운다(상한 max 장).
+class _Light {
+  _Light(Map<String, dynamic> c)
+      : tmp = c['tmp'] as String,
+        out = c['out'] as String,
+        every = (c['every'] as num).toDouble(),
+        side = c['side'] as int,
+        q = c['q'] as int,
+        unknown = c['unknown'] as int,
+        max = c['max'] as int {
+    final d = Directory(tmp);
+    if (d.existsSync()) d.deleteSync(recursive: true);
+    d.createSync(recursive: true);
+  }
+  final String tmp, out;
+  final double every;
+  final int side, q, unknown, max;
+  final shots = <({double t, String path, String kind, int occl})>[];
+  final spikes = <({double t0, double t1, int peak})>[];
+  double _last = -1e9;
+  bool _high = false;
+  double _spikeT0 = 0;
+  int _peak = 0;
+
+  void _save(double t, cv.Mat f, String kind, int occl) {
+    final big = f.cols > f.rows ? f.cols : f.rows;
+    final small = big > side ? cv.resize(f, (f.cols * side ~/ big, f.rows * side ~/ big), interpolation: cv.INTER_AREA) : f;
+    final (ok, bytes) = cv.imencode('.jpg', small, params: cv.VecI32.fromList([cv.IMWRITE_JPEG_QUALITY, q]));
+    if (!identical(small, f)) small.dispose();
+    if (!ok) return;
+    final p = '$tmp/${(t * 1000).round()}_$kind.jpg';
+    File(p).writeAsBytesSync(bytes);
+    shots.add((t: t, path: p, kind: kind, occl: occl));
+    _last = t;
+  }
+
+  void feed(double t, cv.Mat f, Live l) {
+    var occl = 0;
+    for (final v in l.sess.lastObs) {
+      if (v == 3) occl++; // OCCLUDED
+    }
+    if (!_high && occl >= unknown) {
+      _high = true;
+      _spikeT0 = t;
+      _peak = occl;
+      if (t - _last >= 2) _save(t, f, 'during', occl);
+    } else if (_high) {
+      if (occl > _peak) _peak = occl;
+      if (occl < unknown) {
+        _high = false;
+        spikes.add((t0: _spikeT0, t1: t, peak: _peak));
+        _save(t, f, 'after', occl);
+        return;
+      }
+    }
+    if (t - _last >= every) _save(t, f, 'every', occl);
+  }
+
+  /// 고르고 정리한다. 돌려주는 것: n 장, bytes, 까닭별 수
+  Map<String, Object?> finish(Live? lv) {
+    final pick = <String, String>{}; // path → why
+    void add(({double t, String path, String kind, int occl})? s, String why) {
+      if (s == null || pick.length >= max || pick.containsKey(s.path)) return;
+      pick[s.path] = why;
+    }
+
+    ({double t, String path, String kind, int occl})? before(double t) {
+      ({double t, String path, String kind, int occl})? b;
+      for (final s in shots) {
+        if (s.t <= t) b = s;
+      }
+      return b;
+    }
+
+    ({double t, String path, String kind, int occl})? after(double t) {
+      for (final s in shots) {
+        if (s.t >= t) return s;
+      }
+      return null;
+    }
+
+    // ① 확인 필요·추정 수
+    if (lv != null) {
+      for (final m in lv.best().moves) {
+        if (!(m.check || m.guess)) continue;
+        add(before(m.lo), m.check ? 'check' : 'guess');
+        add(after(m.hi), m.check ? 'check' : 'guess');
+      }
+    }
+    // ② 모름 칸이 많던 순간(많던 순서대로): 직전 장면 + 줄어든 직후
+    final sp = [...spikes]..sort((a, b) => b.peak.compareTo(a.peak));
+    for (final k in sp) {
+      add(before(k.t0 - 0.001), 'unknown');
+      add(after(k.t1), 'unknown');
+    }
+    final chosen = shots.where((s) => pick.containsKey(s.path)).toList()..sort((a, b) => a.t.compareTo(b.t));
+    final meta = <String, Object?>{};
+    var bytes = 0;
+    final why = <String, int>{};
+    for (var i = 0; i < chosen.length; i++) {
+      final s = chosen[i];
+      final w = pick[s.path]!;
+      why[w] = (why[w] ?? 0) + 1;
+      meta['$i'] = {'t': s.t, 'why': w, 'occl': s.occl};
+    }
+    // 대기열이 사진을 집기 전에 시각·까닭부터 적는다
+    if (chosen.isNotEmpty) File('$out/shots.json').writeAsStringSync(jsonEncode(meta));
+    for (var i = 0; i < chosen.length; i++) {
+      final dst = '$out/s${i.toString().padLeft(5, '0')}.jpg';
+      File(chosen[i].path).renameSync(dst);
+      bytes += File(dst).lengthSync();
+    }
+    final kept = shots.length;
+    discard();
+    return {'n': chosen.length, 'bytes': bytes, 'candidates': kept, 'spikes': spikes.length, 'why': why};
+  }
+
+  void discard() {
+    try {
+      final d = Directory(tmp);
+      if (d.existsSync()) d.deleteSync(recursive: true);
+    } catch (_) {}
   }
 }
 

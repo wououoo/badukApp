@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -38,6 +39,23 @@ class RecorderUploader extends ChangeNotifier {
 
   static String chunkName(int seq) => 'c${seq.toString().padLeft(5, '0')}.mp4';
 
+  /// 이 판의 올리기 설정을 대기열 폴더에 적는다(12-15, 앱이 꺼졌다 켜져도 같은 모드로 처리).
+  /// 파일이 없는 옛 대기열은 full(지금까지 동작).
+  static Future<void> setPlan(String gameId, UploadPlan plan) async {
+    final dir = await gameDir(gameId);
+    await File('${dir.path}/upload.json').writeAsString(jsonEncode(plan.toJson()), flush: true);
+  }
+
+  static UploadPlan planOf(Directory d) {
+    try {
+      final f = File('${d.path}/upload.json');
+      if (f.existsSync()) return UploadPlan.fromJson(Map<String, dynamic>.from(jsonDecode(f.readAsStringSync()) as Map));
+    } catch (_) {}
+    return UploadPlan.full;
+  }
+
+  StreamSubscription? _net;
+
   /// 조각 하나를 대기열 폴더로 옮긴다.
   Future<void> addChunk(String gameId, int seq, String recordedPath) async {
     final dir = await gameDir(gameId);
@@ -59,6 +77,8 @@ class RecorderUploader extends ChangeNotifier {
 
   /// 대기열을 돌린다(이미 돌고 있으면 아무것도 안 함).
   void kick() {
+    // 와이파이만 기다리는 영상이 있으면 연결이 바뀔 때 다시 돌린다(12-15 upload.wifi_only)
+    _net ??= Connectivity().onConnectivityChanged.listen((_) => kick());
     if (_running) return;
     _running = true;
     unawaited(_loop().whenComplete(() => _running = false));
@@ -87,19 +107,36 @@ class RecorderUploader extends ChangeNotifier {
     final r = await root();
     var count = 0;
     _Job? next;
+    bool? wifi;
     final dirs = r.listSync().whereType<Directory>().toList()..sort((a, b) => a.path.compareTo(b.path));
     final by = <String, int>{};
     for (final d in dirs) {
       final gid = d.uri.pathSegments.where((s) => s.isNotEmpty).last;
-      final files = d.listSync().whereType<File>().where((f) => f.path.endsWith('.mp4') || f.path.endsWith('.rfb')).toList()
+      // c*.mp4 영상 조각, f*.rfb 장 묶음, s*.jpg light 모드 애매한 장면 사진(12-15)
+      final files = d.listSync().whereType<File>().where((f) {
+        final n = f.uri.pathSegments.last;
+        return n.endsWith('.mp4') || n.endsWith('.rfb') || (n.startsWith('s') && n.endsWith('.jpg'));
+      }).toList()
         ..sort((a, b) => a.path.compareTo(b.path));
       count += files.length;
       by[gid] = files.length;
-      if (next == null && files.isNotEmpty) {
-        final name = files.first.uri.pathSegments.last;
-        next = _Job(gid, int.parse(name.substring(1, 6)), files.first);
-      } else if (next == null && files.isEmpty && File('${d.path}/finish').existsSync()) {
-        next = _Job(gid, -1, null);
+      if (next != null) continue;
+      final plan = planOf(d);
+      for (final f in files) {
+        // full + wifi_only: 와이파이가 아니면 영상은 건너뛰고(폰에 보관) 다른 것부터
+        if (plan.mode == 'full' && plan.wifiOnly && f.path.endsWith('.mp4')) {
+          wifi ??= await onWifi();
+          if (!wifi) {
+            lastError = '영상은 와이파이를 기다리는 중';
+            continue;
+          }
+        }
+        final name = f.uri.pathSegments.last;
+        next = _Job(gid, int.parse(name.substring(1, 6)), f, plan);
+        break;
+      }
+      if (next == null && files.isEmpty && File('${d.path}/finish').existsSync()) {
+        next = _Job(gid, -1, null, plan);
       }
     }
     pendingByGame = by;
@@ -114,6 +151,28 @@ class RecorderUploader extends ChangeNotifier {
         unawaited(RecLog.instance.flush());
         await Directory('${(await root()).path}/${j.gameId}').delete(recursive: true);
         return true;
+      }
+      final name = j.file!.uri.pathSegments.last;
+      // 12-15 light·none 판: 영상 조각·장 묶음은 올리지 않고 지운다(폰 저장공간)
+      if (j.plan.mode != 'full' && (name.endsWith('.mp4') || name.endsWith('.rfb'))) {
+        final size = await j.file!.length();
+        await j.file!.delete();
+        RecLog.instance.add('upload_skip', {'game': j.gameId, 'seq': j.seq, 'why': 'mode_${j.plan.mode}', 'bytes': size});
+        return true;
+      }
+      // light 모드 애매한 장면 사진
+      if (name.endsWith('.jpg')) {
+        if (j.plan.mode == 'none') {
+          await j.file!.delete();
+          return true;
+        }
+        final meta = _shotMeta(j.file!.parent, j.seq);
+        final size = await j.file!.length();
+        final ok = await RecorderApi.instance.uploadShot(j.gameId, j.seq, j.file!,
+            t: (meta['t'] as num?)?.toDouble(), why: meta['why'] as String?);
+        RecLog.instance.add('upload', {'game': j.gameId, 'seq': j.seq, 'kind': 'shot', 'ok': ok, 'bytes': size});
+        if (ok) await j.file!.delete();
+        return ok;
       }
       // 서버 설정(recorder 묶음, 12-13): 영상 보내기 끔이면 영상 조각은 올리지 않고 지운다
       final isFrames = j.file!.path.endsWith('.rfb');
@@ -152,11 +211,56 @@ Future<bool> onWifi() async {
   return r.contains(ConnectivityResult.wifi) || r.contains(ConnectivityResult.ethernet);
 }
 
+/// shots.json 에서 사진 하나의 장면 시각·까닭
+Map<String, dynamic> _shotMeta(Directory d, int seq) {
+  try {
+    final m = jsonDecode(File('${d.path}/shots.json').readAsStringSync()) as Map;
+    return Map<String, dynamic>.from((m['$seq'] as Map?) ?? const {});
+  } catch (_) {
+    return const {};
+  }
+}
+
+/// 판 하나의 영상·사진 올리기 설정(12-15, 서버 upload 묶음 + 대회 덮어쓰기).
+/// full = 영상 조각+장 묶음 전부(학습용, 지금까지 동작), light = 기보·로그 + 애매한 장면 jpg 몇 장, none = 기보·로그만
+class UploadPlan {
+  const UploadPlan(this.mode, {this.why = 'default', this.maxShots = 30, this.quality = 70, this.side = 1280, this.everySec = 10,
+      this.unknown = 20, this.wifiOnly = false});
+  final String mode, why;
+  final int maxShots, quality, side, everySec, unknown;
+  final bool wifiOnly;
+
+  static const full = UploadPlan('full');
+
+  /// 서버 값(newGame 응답 upload 또는 앱 설정 upload 묶음)에서. 모르는 값이면 full
+  factory UploadPlan.from(Map<String, dynamic> m, String why) {
+    int n(String k, int d) => int.tryParse('${m[k] ?? ''}') ?? d;
+    var mode = '${m['mode'] ?? 'full'}';
+    if (!const ['full', 'light', 'none'].contains(mode)) mode = 'full';
+    return UploadPlan(mode,
+        why: '${m['why'] ?? why}',
+        maxShots: n('light_max_shots', 30).clamp(0, 200),
+        quality: n('light_quality', 70).clamp(30, 95),
+        side: n('light_side', 1280).clamp(320, 3840),
+        everySec: n('light_every_sec', 10).clamp(2, 120),
+        unknown: n('light_unknown', 20).clamp(1, 361),
+        wifiOnly: '${m['wifi_only'] ?? '0'}' == '1');
+  }
+
+  factory UploadPlan.fromJson(Map<String, dynamic> m) => UploadPlan.from(m, 'saved');
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode, 'why': why, 'light_max_shots': '$maxShots', 'light_quality': '$quality', 'light_side': '$side',
+        'light_every_sec': '$everySec', 'light_unknown': '$unknown', 'wifi_only': wifiOnly ? '1' : '0',
+      };
+}
+
 class _Job {
   final String gameId;
   final int seq;
   final File? file;
-  _Job(this.gameId, this.seq, this.file);
+  final UploadPlan plan;
+  _Job(this.gameId, this.seq, this.file, this.plan);
 }
 
 class _Scan {
